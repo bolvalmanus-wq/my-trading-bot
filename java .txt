@@ -547,6 +547,74 @@
     let snapCandle = 0;
     let lastSnapEs = -1;
 
+    // Simple M1 entry protections (kept separate from the existing strategy logic).
+    const M1_FILTER_STATE_KEY = 'sig1m_simple_filters_v1';
+    let m1FilterState = sGet(M1_FILTER_STATE_KEY);
+    if (!m1FilterState || typeof m1FilterState !== 'object') {
+      m1FilterState = { lossStreak: 0, lossPauseUntil: 0, sidePauseUntil: 0, sideSignature: '' };
+    }
+    m1FilterState.lossStreak = Math.max(0, Number(m1FilterState.lossStreak) || 0);
+    m1FilterState.lossPauseUntil = Math.max(0, Number(m1FilterState.lossPauseUntil) || 0);
+    m1FilterState.sidePauseUntil = Math.max(0, Number(m1FilterState.sidePauseUntil) || 0);
+    function saveM1FilterState() {
+      try { sSet(M1_FILTER_STATE_KEY, m1FilterState); } catch (_) {}
+    }
+    function m1SimpleEntryFilter() {
+      if (TF !== 1) return { ok: true };
+
+      const now = Date.now();
+      if (now < m1FilterState.lossPauseUntil) {
+        return { ok: false, reason: 'Loss cooldown active (' + Math.ceil((m1FilterState.lossPauseUntil-now)/1000) + 's)' };
+      }
+
+      // Detect five fully closed candles with alternating GREEN/RED colors.
+      const lastFive = candles.slice(-5);
+      if (lastFive.length === 5) {
+        const colors = lastFive.map(function(c) {
+          return Number(c.c) > Number(c.o) ? 'G' : (Number(c.c) < Number(c.o) ? 'R' : 'F');
+        });
+        const alternating = colors.every(function(color, i) {
+          return color !== 'F' && (i === 0 || color !== colors[i-1]);
+        });
+        const signature = lastFive.map(function(c) { return String(c.t) + ':' + (Number(c.c) > Number(c.o) ? 'G' : (Number(c.c) < Number(c.o) ? 'R' : 'F')); }).join('|');
+        if (alternating && signature !== m1FilterState.sideSignature) {
+          m1FilterState.sideSignature = signature;
+          m1FilterState.sidePauseUntil = now + 5 * 60000;
+          saveM1FilterState();
+        }
+      }
+      if (now < m1FilterState.sidePauseUntil) {
+        return { ok: false, reason: 'Sideways alternating candles: 5-minute pause' };
+      }
+
+      // The entry candle is live: use its current OHLC snapshot at the exact entry attempt.
+      if (!cur || !isFinite(Number(cur.o)) || !isFinite(Number(cur.h)) ||
+          !isFinite(Number(cur.l)) || !isFinite(Number(price))) {
+        return { ok: false, reason: 'Strong-body filter: candle data unavailable' };
+      }
+      const range = Number(cur.h) - Number(cur.l);
+      const body = Math.abs(Number(price) - Number(cur.o));
+      const bodyRatio = range > 0 ? body / range : 0;
+      if (range <= 0 || bodyRatio < 0.70) {
+        return { ok: false, reason: 'Strong-body filter: body is below 70% of candle range' };
+      }
+      return { ok: true };
+    }
+    function m1RecordLossStreak(result) {
+      if (TF !== 1 || (result !== 'WIN' && result !== 'LOSS')) return;
+      if (result === 'WIN') {
+        m1FilterState.lossStreak = 0;
+      } else {
+        m1FilterState.lossStreak += 1;
+        if (m1FilterState.lossStreak >= 2) {
+          m1FilterState.lossPauseUntil = Date.now() + 10 * 60000;
+          m1FilterState.lossStreak = 0;
+        }
+      }
+      saveM1FilterState();
+    }
+
+
     // v16: isolated 1-minute intelligence/next-candle learner. Never loaded or written for 3M/5M.
     const M1X = { PENDING: 'sig1m16_m1_next_pending', SAMPLES: 'sig1m16_m1_next_samples', SAMPLE_META: 'sig1m16_m1_next_samples_meta', MODEL: 'sig1m16_m1_next_model', SHADOW: 'sig1m16_m1_shadow', REVIEW: 'sig1m16_m1_review', PRESSURE_MODEL: 'sig1m165_pressure_model', MISTAKES: 'sig1m165_mistakes', MISTAKE_REVIEW: 'sig1m165_mistake_review', LAST_MISTAKE: 'sig1m165_last_mistake', ENTRY_TIME: 'sig1m167_entry_time_samples', TIMING_PENDING: 'sig1m168_timing_pending', TIMING_SAMPLES: 'sig1m168_timing_samples', TIMING_LAB_PENDING: 'sig1m121_timing_lab_pending', TIMING_LAB_SAMPLES: 'sig1m121_timing_lab_samples', PENDING_ADVICE: 'sig1m168_pending_advice' };
     function m1LoadSampleChunks() {
@@ -4535,6 +4603,9 @@ function __CSPV13VirtualEngine(options) {
       e.mfe = Math.round(mfeA * 100) / 100;
       e.mae = maxAdverseMove;
       e.res = result;
+      if (TF === 1) {
+        try { m1RecordLossStreak(result); } catch (filterErr) { runtimeLog('warn', 'M1 loss cooldown state update failed', filterErr); }
+      }
       e.approx = TF === 1 ? false : ((tr.endTs - tr.lastTs) > 8000);
       e.mae = TF === 1 ? maxAdverseMove : Math.round(tr.mae / atrU * 100) / 100;
       e.why = (result === 'LOSS' && !e.approx) ? whyTags(tr, prof / total, mfeA) : [];
@@ -4630,6 +4701,13 @@ function __CSPV13VirtualEngine(options) {
     }
 
     function startTrade(ev) {
+      if (TF === 1) {
+        const simpleGate = m1SimpleEntryFilter();
+        if (!simpleGate.ok) {
+          try { topNote('M1 entry blocked: ' + simpleGate.reason, '#b45309', 3500); } catch (_) {}
+          return false;
+        }
+      }
       const signalDir=ev.dir;
       const sym = activeSym;
       // M1 live tick-follow entries are journalled directly; virtual state never gates them.
