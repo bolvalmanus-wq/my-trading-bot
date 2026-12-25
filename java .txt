@@ -180,6 +180,8 @@
     // ------------------------------------------
 
     // M1 live entries use only the two-closed-candle 60% body rule and loss cooldown.
+    // Retained only for legacy analytics observers; it is not consulted by the live M1 entry path.
+    const M1_CANDLE_ONLY = true;
 
     const NF = 18;
     const MODES = [
