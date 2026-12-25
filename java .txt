@@ -595,8 +595,8 @@
       const range = Number(cur.h) - Number(cur.l);
       const body = Math.abs(Number(price) - Number(cur.o));
       const bodyRatio = range > 0 ? body / range : 0;
-      if (range <= 0 || bodyRatio < 0.70) {
-        return { ok: false, reason: 'Strong-body filter: body is below 70% of candle range' };
+      if (range <= 0 || bodyRatio < 0.60) {
+        return { ok: false, reason: 'Strong-body filter: body is below 60% of candle range' };
       }
       return { ok: true };
     }
