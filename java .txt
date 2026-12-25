@@ -1,8 +1,8 @@
 // ==UserScript==
 // @name         CSP M1 Live Tick Follow + Real Bot Panels
 // @namespace local.signal.scanner.v18
-// @version      1.37.0
-// @description M1 live tick-follow journal with opt-in correctly directed order click and up to 20 connected real-bot panels
+// @version      1.38.0
+// @description M1 two-closed-candle 60% body strategy with 10-minute loss cooldown, journal and opt-in order click
 // v1.18.0: AUTO-CLICK module added - on entry, auto-clicks the Pocket Option BUY/SELL buttons
 // in REVERSE of the bot direction (bot SELL -> site BUY, bot BUY -> site SELL), toggleable,
 // persisted, never touches the dollar amount (read-only).
@@ -179,8 +179,7 @@
     };
     // ------------------------------------------
 
-    // M1 live decision switch: true = candle-only; false = restore the SMC/indicator path.
-    const M1_CANDLE_ONLY = true;
+    // M1 live entries use only the two-closed-candle 60% body rule and loss cooldown.
 
     const NF = 18;
     const MODES = [
@@ -547,56 +546,22 @@
     let snapCandle = 0;
     let lastSnapEs = -1;
 
-    // Simple M1 entry protections (kept separate from the existing strategy logic).
+    // M1 entry protection: only the consecutive-loss cooldown is retained here.
     const M1_FILTER_STATE_KEY = 'sig1m_simple_filters_v1';
     let m1FilterState = sGet(M1_FILTER_STATE_KEY);
     if (!m1FilterState || typeof m1FilterState !== 'object') {
-      m1FilterState = { lossStreak: 0, lossPauseUntil: 0, sidePauseUntil: 0, sideSignature: '' };
+      m1FilterState = { lossStreak: 0, lossPauseUntil: 0 };
     }
     m1FilterState.lossStreak = Math.max(0, Number(m1FilterState.lossStreak) || 0);
     m1FilterState.lossPauseUntil = Math.max(0, Number(m1FilterState.lossPauseUntil) || 0);
-    m1FilterState.sidePauseUntil = Math.max(0, Number(m1FilterState.sidePauseUntil) || 0);
     function saveM1FilterState() {
       try { sSet(M1_FILTER_STATE_KEY, m1FilterState); } catch (_) {}
     }
     function m1SimpleEntryFilter() {
       if (TF !== 1) return { ok: true };
-
       const now = Date.now();
       if (now < m1FilterState.lossPauseUntil) {
-        return { ok: false, reason: 'Loss cooldown active (' + Math.ceil((m1FilterState.lossPauseUntil-now)/1000) + 's)' };
-      }
-
-      // Detect five fully closed candles with alternating GREEN/RED colors.
-      const lastFive = candles.slice(-5);
-      if (lastFive.length === 5) {
-        const colors = lastFive.map(function(c) {
-          return Number(c.c) > Number(c.o) ? 'G' : (Number(c.c) < Number(c.o) ? 'R' : 'F');
-        });
-        const alternating = colors.every(function(color, i) {
-          return color !== 'F' && (i === 0 || color !== colors[i-1]);
-        });
-        const signature = lastFive.map(function(c) { return String(c.t) + ':' + (Number(c.c) > Number(c.o) ? 'G' : (Number(c.c) < Number(c.o) ? 'R' : 'F')); }).join('|');
-        if (alternating && signature !== m1FilterState.sideSignature) {
-          m1FilterState.sideSignature = signature;
-          m1FilterState.sidePauseUntil = now + 5 * 60000;
-          saveM1FilterState();
-        }
-      }
-      if (now < m1FilterState.sidePauseUntil) {
-        return { ok: false, reason: 'Sideways alternating candles: 5-minute pause' };
-      }
-
-      // The entry candle is live: use its current OHLC snapshot at the exact entry attempt.
-      if (!cur || !isFinite(Number(cur.o)) || !isFinite(Number(cur.h)) ||
-          !isFinite(Number(cur.l)) || !isFinite(Number(price))) {
-        return { ok: false, reason: 'Strong-body filter: candle data unavailable' };
-      }
-      const range = Number(cur.h) - Number(cur.l);
-      const body = Math.abs(Number(price) - Number(cur.o));
-      const bodyRatio = range > 0 ? body / range : 0;
-      if (range <= 0 || bodyRatio < 0.60) {
-        return { ok: false, reason: 'Strong-body filter: body is below 60% of candle range' };
+        return { ok: false, reason: '10-minute cooldown after 2 consecutive losses (' + Math.ceil((m1FilterState.lossPauseUntil-now)/1000) + 's remaining)' };
       }
       return { ok: true };
     }
@@ -609,6 +574,7 @@
         if (m1FilterState.lossStreak >= 2) {
           m1FilterState.lossPauseUntil = Date.now() + 10 * 60000;
           m1FilterState.lossStreak = 0;
+          try { topNote('M1 paused: 2 consecutive losses — 10-minute cooldown', '#b45309', 5000); } catch (_) {}
         }
       }
       saveM1FilterState();
@@ -1337,8 +1303,8 @@
         m1SaveLearning();
       } catch(e) { try { console.warn('M1 capture error',e); } catch(_) {} }
     }
-    let m1NextEntryForecast = null;
-    let m1NextEntryDoneCandle = 0;
+    let m1PatternPending = null;
+    let m1PatternHandledCandle = 0;
     let trades = [];
     let lastEntryMin = 0;
     let lastEntryAt = 0;
@@ -4478,6 +4444,8 @@ function __CSPV13VirtualEngine(options) {
       rt = [];
       m1First40Ticks = [];
       m1First40Candle = 0;
+      m1PatternPending = null;
+      m1PatternHandledCandle = 0;
       tkT = [];
       tkP = [];
       curSnaps = [];
@@ -4527,6 +4495,8 @@ function __CSPV13VirtualEngine(options) {
       rt = [];
       m1First40Ticks = [];
       m1First40Candle = 0;
+      m1PatternPending = null;
+      m1PatternHandledCandle = 0;
       curSnaps = [];
       snapCandle = 0;
       lastSnapEs = -1;
@@ -4797,32 +4767,77 @@ trades.push({
       return { ok:true, dir:dir, score:score, reason:'Candle-only: seq3/5/10 + candle patterns + live candle' };
     }
 
-    // Forecast the next M1 candle from the current candle's final 10-to-5 seconds.
-    // The forecast is probabilistic; a directional fallback ensures a per-candle attempt.
-    function m1PrepareNextEntryForecast() {
-      if (TF !== 1 || !cur || !isFinite(price)) return;
-      const now = srvNow(), left = (Number(cur.t) + PER - now) / 1000;
-      if (left > 10 || left < 0) return;
-      const targetT = Number(cur.t) + PER;
-      if (m1NextEntryForecast && m1NextEntryForecast.targetT === targetT && m1NextEntryForecast.finalized) return;
-      try {
-        const ci = m1CandleAnalysis() || {}, live = ci.live || {}, pressure = m1PressureAnalysis() || {};
-        const seq3=Number(ci.seq3&&ci.seq3.net)||0, seq5=Number(ci.seq5&&ci.seq5.net)||0, seq10=Number(ci.seq10&&ci.seq10.net)||0;
-        const bulls=Number(ci.patternCounts&&ci.patternCounts.bullish)||0, bears=Number(ci.patternCounts&&ci.patternCounts.bearish)||0;
-        const pBias=pressure.ready&&isFinite(pressure.buyerPct)?clamp((Number(pressure.buyerPct)-50)/50,-1,1):0;
-        const sBias=clamp(seq10/10,-1,1)*0.38+clamp(seq5/5,-1,1)*0.34+clamp(seq3/3,-1,1)*0.18;
-        const patBias=clamp((bulls-bears)/3,-1,1);
-        const liveBias=(Number(live.bodyPct)||0)>=0.06?(Number(live.direction)||0)*Math.min(1,(Number(live.bodyPct)||0)/0.50):0;
-        const score=sBias*0.40+pBias*0.28+patBias*0.17+liveBias*0.15;
-        let dir=score>0.025?'BUY':(score< -0.025?'SELL':'');
-        if(!dir){for(let i=candles.length-1;i>=Math.max(0,candles.length-3)&&!dir;i--){const c=candles[i];if(c.c>c.o)dir='BUY';else if(c.c<c.o)dir='SELL';}}
-        if(!dir)dir=price>=Number(cur.o)?'BUY':'SELL';
-        m1NextEntryForecast={sourceCandleT:Number(cur.t),targetT:targetT,dir:dir,score:score,finalized:left<=5,preparedAt:now,secondsLeft:Math.round(left),reason:'Pre-candle forecast: candle sequence + pattern + live pressure'};
-      } catch(e) {
-        const last=candles.length?candles[candles.length-1]:null;
-        const dir=last&&last.c!==last.o?(last.c>last.o?'BUY':'SELL'):(price>=Number(cur.o)?'BUY':'SELL');
-        m1NextEntryForecast={sourceCandleT:Number(cur.t),targetT:targetT,dir:dir,score:0,finalized:left<=5,preparedAt:now,secondsLeft:Math.round(left),reason:'Fallback candle forecast'};
+    // M1 entry rule: two consecutive closed candles must share a direction;
+    // the second candle must have a body >= 60% of its full high-low range.
+    // Enter only 2-3 seconds into the following candle, using its live tick.
+    function m1ProcessTwoCandleEntry(tsMs, sym) {
+      if (TF !== 1 || !cur || !Number.isFinite(Number(tsMs))) return;
+      const candleT = Number(cur.t);
+      const elapsedMs = Number(tsMs) - candleT;
+      if (elapsedMs < 0) return;
+
+      // Inspect the two just-closed candles once, on the first tick of this candle.
+      if (m1PatternHandledCandle !== candleT) {
+        m1PatternHandledCandle = candleT;
+        m1PatternPending = null;
+        const pair = candles.slice(-2);
+        if (pair.length === 2) {
+          const first = pair[0], second = pair[1];
+          const firstColor = Number(first.c) > Number(first.o) ? 'GREEN' : (Number(first.c) < Number(first.o) ? 'RED' : 'FLAT');
+          const secondColor = Number(second.c) > Number(second.o) ? 'GREEN' : (Number(second.c) < Number(second.o) ? 'RED' : 'FLAT');
+          if (firstColor !== 'FLAT' && firstColor === secondColor) {
+            const totalRange = Number(second.h) - Number(second.l);
+            const bodySize = Math.abs(Number(second.c) - Number(second.o));
+            const bodyPercentage = totalRange > 0 ? (bodySize / totalRange) * 100 : 0;
+            if (bodyPercentage < 60) {
+              try { topNote('Blocked: Body ' + Math.round(bodyPercentage) + '% (Need 60%+)', '#b45309', 4500); } catch (_) {}
+            } else {
+              m1PatternPending = {
+                targetCandleT: candleT,
+                dir: secondColor === 'GREEN' ? 'BUY' : 'SELL',
+                bodyPercentage: bodyPercentage,
+                secondCandleT: Number(second.t)
+              };
+            }
+          }
+        }
       }
+
+      const pending = m1PatternPending;
+      if (!pending || pending.targetCandleT !== candleT) return;
+      if (elapsedMs > 3000) { m1PatternPending = null; return; }
+      if (elapsedMs < 2000) return;
+      if (sym !== activeSym || !Number.isFinite(price) || priceAgeMs() > 3000) return;
+      if (trades.some(function (tr) { return !tr.done && tr.sym === sym; }) || lastEntryMin === candleT) {
+        m1PatternPending = null;
+        return;
+      }
+      const cooldown = m1SimpleEntryFilter();
+      if (!cooldown.ok) {
+        try { topNote('M1 entry blocked: ' + cooldown.reason, '#b45309', 4000); } catch (_) {}
+        m1PatternPending = null;
+        return;
+      }
+
+      const elapsedSec = elapsedMs / 1000;
+      const event = {
+        dir: pending.dir,
+        score: 1,
+        tier: 3,
+        left: Math.max(0, 60 - elapsedSec),
+        regime: 'M1_TWO_CLOSED_CANDLES_60_BODY',
+        trend: pending.dir === 'BUY' ? 'UP' : 'DOWN',
+        smcEntryReason: 'Two consecutive ' + (pending.dir === 'BUY' ? 'GREEN' : 'RED') +
+          ' closed candles; second body ' + pending.bodyPercentage.toFixed(1) +
+          '%; entry ' + elapsedSec.toFixed(2) + 's after third candle opened',
+        smcContextBias: 'TWO_CANDLE_60_BODY',
+        smcTimingDirection: pending.dir,
+        setupFingerprint: null,
+        guardTags: ['TWO_CONSECUTIVE_SAME_COLOR', 'SECOND_CANDLE_BODY_GE_60', 'ENTRY_2_TO_3_SECONDS_AFTER_OPEN']
+      };
+      m1PatternPending = null;
+      try { startTrade(event); }
+      catch (err) { runtimeLog('error', 'M1 two-candle entry failed', err); }
     }
 
     // M1 direction switch. Set M1_CANDLE_ONLY=false to restore the previous SMC indicator path.
@@ -5103,31 +5118,11 @@ trades.push({
       price = p;
       priceTime = nowL;
       priceTs = tsMs;
-      if (TF === 1) { try { m1PrepareNextEntryForecast(); } catch (_) {} }
       // Independent event stream: the legacy scanner candle pipeline remains unchanged.
       try { dataCollector.ingest({ symbol: sym, timestamp: tsMs, price: p, source: 'websocket' }); } catch (collectorError) { fail('data-collector', collectorError); }
       buildTick(tsMs, p, false);
-      // Read the new candle's initial direction for up to 2 seconds, then enter.
-      if (TF === 1 && cur && m1NextEntryForecast &&
-          Number(cur.t) === Number(m1NextEntryForecast.targetT) &&
-          Number(tsMs) >= Number(cur.t) && Number(tsMs)-Number(cur.t) <= 2000 &&
-          m1NextEntryDoneCandle !== Number(cur.t) && lastEntryMin !== Number(cur.t) &&
-          !trades.some(function(tr){return !tr.done&&tr.sym===sym;}) && priceAgeMs()<=3000) {
-        const f=m1NextEntryForecast;
-        const firstCandleDirection = Number(cur.c) > Number(cur.o) ? 'BUY'
-          : (Number(cur.c) < Number(cur.o) ? 'SELL' : f.dir);
-        const event={dir:firstCandleDirection,score:Math.abs(Number(f.score)||0),tier:1,
-          left:Math.max(0,60-(Number(tsMs)-Number(cur.t))/1000),
-          regime:'NEW_CANDLE_FIRST_2S',trend:'NEW_CANDLE_FIRST_2S',
-          smcEntryReason:'New candle initial direction '+firstCandleDirection+
-            ' | pre-candle forecast '+f.dir+' | '+f.reason,
-          smcContextBias:'NEW_CANDLE_INITIAL_DIRECTION',smcTimingDirection:firstCandleDirection,
-          setupFingerprint:null,guardTags:['PRE_CANDLE_FORECAST','ENTRY_WITHIN_FIRST_TWO_SECONDS'],
-          candleIntel1m:m1CandleAnalysis()};
-        m1NextEntryDoneCandle=Number(cur.t);
-        try { startTrade(event); } catch(err) { runtimeLog('error','M1 first-two-second entry failed',err); }
-        m1NextEntryForecast=null;
-      }
+      // M1 entries are based only on the two completed candles and the 2-3s entry window.
+      if (TF === 1) m1ProcessTwoCandleEntry(tsMs, sym);
       rt.push({ t: tsMs, p: p });
       if (rt.length > 1200) rt.shift();
       if (TF === 1 && cur) {
