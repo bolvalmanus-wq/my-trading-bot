@@ -4787,12 +4787,15 @@ trades.push({
           const first = pair[0], second = pair[1];
           const firstColor = Number(first.c) > Number(first.o) ? 'GREEN' : (Number(first.c) < Number(first.o) ? 'RED' : 'FLAT');
           const secondColor = Number(second.c) > Number(second.o) ? 'GREEN' : (Number(second.c) < Number(second.o) ? 'RED' : 'FLAT');
-          if (firstColor !== 'FLAT' && firstColor === secondColor) {
+          const candlesAreConsecutive =
+            Number(second.t) - Number(first.t) === PER &&
+            candleT - Number(second.t) === PER;
+          if (candlesAreConsecutive && firstColor !== 'FLAT' && firstColor === secondColor) {
             const totalRange = Number(second.h) - Number(second.l);
             const bodySize = Math.abs(Number(second.c) - Number(second.o));
             const bodyPercentage = totalRange > 0 ? (bodySize / totalRange) * 100 : 0;
             if (bodyPercentage < 60) {
-              try { topNote('Blocked: Body ' + Math.round(bodyPercentage) + '% (Need 60%+)', '#b45309', 4500); } catch (_) {}
+              try { topNote('Blocked: Body ' + bodyPercentage.toFixed(1) + '% (Need 60%+)', '#b45309', 4500); } catch (_) {}
             } else {
               m1PatternPending = {
                 targetCandleT: candleT,
