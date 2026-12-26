@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         CSP M1 Live Tick Follow + Real Bot Panels
 // @namespace local.signal.scanner.v18
-// @version      1.44.0
+// @version      1.44.1
 // @description Pure Price Action + candle tick pressure for M1/M3
 // v1.18.0: AUTO-CLICK module added - on entry, auto-clicks the Pocket Option BUY/SELL buttons
 // in REVERSE of the bot direction (bot SELL -> site BUY, bot BUY -> site SELL), toggleable,
@@ -5422,7 +5422,7 @@ trades.push({
     const AC_SIZES = [0.85, 1.0, 1.2, 1.4];
     const AC_SIZE_LABELS = ['S', 'M', 'L', 'XL'];
     let acOn = flag(AC_KEYS.ON, false);
-    let acReverse = flag(AC_KEYS.REV, false);
+    let acReverse = false;
     let acBuySelCustom = (typeof sGet(AC_KEYS.BUY) === 'string') ? sGet(AC_KEYS.BUY) : '';
     let acSellSelCustom = (typeof sGet(AC_KEYS.SELL) === 'string') ? sGet(AC_KEYS.SELL) : '';
     let acLastId = null;
@@ -5652,7 +5652,7 @@ trades.push({
       if (id === acLastId || acDoneIds.indexOf(id) >= 0) return false;
       const now = Date.now();
       if (now - acLastClickAt < AC_COOLDOWN_MS) { acSetStatus('cooldown - click skipped (' + (dir) + ')', '#f59e0b'); return false; }
-      const target = acReverse ? (dir === 'BUY' ? 'SELL' : 'BUY') : dir;
+      const target = dir; // Price Action signals always execute in the same direction.
       const found = acFindButton(target);
       if (!found || !found.el) {
         acSetStatus(target + ' button not found on page', '#ef4444');
@@ -5706,7 +5706,7 @@ trades.push({
         const sizeBtn = acPanelEl.querySelector('#csp-ac-size');
         const colBtn = acPanelEl.querySelector('#csp-ac-col');
         if (onBtn) { onBtn.textContent = 'AUTO-CLICK: ' + (acOn ? 'ON' : 'OFF'); onBtn.disabled=false; onBtn.style.background=acOn?'#b91c1c':'#475569'; }
-        if (revBtn) { revBtn.textContent = 'REVERSE: ' + (acReverse ? 'ON' : 'OFF'); revBtn.disabled=false; revBtn.style.background=acReverse?'#2563eb':'#6b7280'; }
+        if (revBtn) { revBtn.textContent = 'DIRECTION: DIRECT'; revBtn.disabled=true; revBtn.style.background='#6b7280'; }
         if (sizeBtn) sizeBtn.textContent = 'A:' + (AC_SIZE_LABELS[acSizeIdx] || 'M');
         if (colBtn) colBtn.textContent = acCollapsed ? '\u25b4' : '\u25be';
         if (acBodyEl) acBodyEl.style.display = acCollapsed ? 'none' : 'block';
@@ -5772,7 +5772,7 @@ trades.push({
       const revBtn = document.createElement('button');
       revBtn.id = 'csp-ac-rev';
       revBtn.style.cssText = 'width:100%;margin:2px 0 4px;padding:7px 4px;border:0;border-radius:7px;color:#fff;font:bold 11px sans-serif;cursor:pointer;background:#6b7280;';
-      revBtn.addEventListener('click', function () { acReverse = !acReverse; acPersist(); acRefreshBtns(); acSetStatus(acReverse ? 'reverse mode (bot SELL -> site BUY)' : 'direct mode (same direction)', '#f59e0b'); });
+      revBtn.addEventListener('click', function () { acReverse = false; acPersist(); acRefreshBtns(); acSetStatus('Price Action direct direction only', '#16a34a'); });
       const cfgBtn = document.createElement('button');
       cfgBtn.textContent = 'selectors';
       cfgBtn.style.cssText = 'width:52%;margin:0;padding:4px;border:0;border-radius:6px;color:#d1d5db;background:#1f2937;font:10px sans-serif;cursor:pointer;';
