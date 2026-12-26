@@ -1,8 +1,8 @@
 // ==UserScript==
 // @name         CSP M1 Live Tick Follow + Real Bot Panels
 // @namespace local.signal.scanner.v18
-// @version      1.41.0
-// @description M1 early reversal entry: opposite-color stronger candle, 60% body, 25% directional wick filters, 2.5x exhaustion-candle filter, no late entries, CHOP blocked
+// @version      1.42.0
+// @description Native weighted strategy engine for M1/M3/M5; Tier 1+ and Score 4.0+ with trend alignment
 // v1.18.0: AUTO-CLICK module added - on entry, auto-clicks the Pocket Option BUY/SELL buttons
 // in REVERSE of the bot direction (bot SELL -> site BUY, bot BUY -> site SELL), toggleable,
 // persisted, never touches the dollar amount (read-only).
@@ -181,7 +181,7 @@
 
     // M1 live entries use only the two-closed-candle 60% body rule and loss cooldown.
     // Retained only for legacy analytics observers; it is not consulted by the live M1 entry path.
-    const M1_CANDLE_ONLY = true;
+    const M1_CANDLE_ONLY = false;
 
     const NF = 18;
     const MODES = [
@@ -476,6 +476,10 @@
       pruneLogs();
       M = loadModel();
       OV = cleanOv(sGet(K(CFG.OV_KEY)));
+      OV.score = 4.0;
+      OV.minTier = 1;
+      OV.requireTrend = true;
+      OV.gw = { Trend: 1.6, RSI: 1.5, Wick: 0.2, Candle: 0.3, Momentum: 0.5 };
       EP = sGet(K(CFG.EP_KEY));
       if (!EP || !EP.cur || !isFinite(EP.cur.w) || !isFinite(EP.cur.l)) EP = { cur: { ov: OV, w: 0, l: 0, t: Date.now() }, prev: null };
       ADV = sGet(K(CFG.ADV_KEY));
@@ -2089,7 +2093,9 @@ function __CSPV13VirtualEngine(options) {
     function evaluate() {
       const E = eff();
       const SL = stallLevel();
-      E.score = Math.max(1.8, E.score - 0.3 * SL);
+      E.score = Math.max(4.0, E.score - 0.3 * SL);
+      E.minTier = Math.max(1, Number(E.minTier) || 1);
+      E.needTrend = true;
       if (SL >= 2) E.agree = Math.max(2, E.agree - 1);
       if (SL >= 3) E.against = Math.min(3, E.against + 1);
       const ev = { ready: false, reason: '', parts: [], score: 0, need: E.score, dir: '', canTrade: false, left: 0, veto: '', why: '', votes: {}, regime: '', gw: {}, stall: SL, revRate: 0, swing15: 0, stable: 0, flips: 0, wild: false };
@@ -4889,273 +4895,37 @@ trades.push({
       }
     }
 
-    function m1ProcessTwoCandleEntry(tsMs, sym) {
-      if ((TF !== 1 && TF !== 3) || !cur || !Number.isFinite(Number(tsMs))) return;
-      const candleT = Number(cur.t);
-      const elapsedMs = Number(tsMs) - candleT;
-      if (elapsedMs < 0) return;
-
-      // Read the two completed adjacent candles once at the start of the next candle.
-      if (m1PatternHandledCandle !== candleT) {
-        m1PatternHandledCandle = candleT;
-        m1PatternPending = null;
-        const pair = candles.slice(-2);
-        if (pair.length === 2) {
-          const previous = pair[0], reversal = pair[1];
-          const previousColor = Number(previous.c) > Number(previous.o) ? 'GREEN' :
-            (Number(previous.c) < Number(previous.o) ? 'RED' : 'FLAT');
-          const reversalColor = Number(reversal.c) > Number(reversal.o) ? 'GREEN' :
-            (Number(reversal.c) < Number(reversal.o) ? 'RED' : 'FLAT');
-          const candlesAreConsecutive =
-            Number(reversal.t) - Number(previous.t) === PER &&
-            candleT - Number(reversal.t) === PER;
-
-          if (candlesAreConsecutive && previousColor !== 'FLAT' &&
-              reversalColor !== 'FLAT' && previousColor !== reversalColor) {
-            const previousBody = Math.abs(Number(previous.c) - Number(previous.o));
-            const reversalOpen = Number(reversal.o);
-            const reversalClose = Number(reversal.c);
-            const reversalHigh = Number(reversal.h);
-            const reversalLow = Number(reversal.l);
-            const totalRange = reversalHigh - reversalLow;
-            const bodySize = Math.abs(reversalClose - reversalOpen);
-            const bodyPercentage = totalRange > 0 ? (bodySize / totalRange) * 100 : 0;
-            const upperWick = Math.max(0, reversalHigh - Math.max(reversalOpen, reversalClose));
-            const lowerWick = Math.max(0, Math.min(reversalOpen, reversalClose) - reversalLow);
-            const upperWickLimit = bodySize * 0.25;
-            const lowerWickLimit = bodySize * 0.25;
-            // Exhaustion filter: compare the signal candle's full range with the
-            // average full range of the five candles immediately before it.
-            const priorFive = candles.slice(-7, -2);
-            const priorFiveRanges = priorFive.map(function (c) {
-              return Number(c.h) - Number(c.l);
-            }).filter(function (range) {
-              return Number.isFinite(range) && range > 0;
-            });
-            const priorFiveAverageRange = priorFiveRanges.length === 5 ?
-              priorFiveRanges.reduce(function (sum, range) { return sum + range; }, 0) / 5 : 0;
-            const isExhaustionCandle = priorFiveAverageRange > 0 &&
-              totalRange >= priorFiveAverageRange * 2.5;
-            // Net direction of the last three fully closed candles on active TF.
-            const trendBars = candles.slice(-3);
-            let trendDirection = 'NEUTRAL';
-            if (trendBars.length === 3) {
-              const trendStart = Number(trendBars[0].o);
-              const trendEnd = Number(trendBars[2].c);
-              if (Number.isFinite(trendStart) && Number.isFinite(trendEnd)) {
-                if (trendEnd > trendStart) trendDirection = 'UP';
-                else if (trendEnd < trendStart) trendDirection = 'DOWN';
-              }
-            }
-            const signalDirection = reversalColor === 'GREEN' ? 'BUY' : 'SELL';
-            const trendMatches = (signalDirection === 'BUY' && trendDirection === 'UP') ||
-              (signalDirection === 'SELL' && trendDirection === 'DOWN');
-
-            if (bodySize <= previousBody) {
-              try { topNote('Blocked: Reversal body is not larger than previous candle', '#b45309', 4000); } catch (_) {}
-            } else if (bodyPercentage < 60) {
-              try { topNote('Blocked: Body ' + bodyPercentage.toFixed(1) + '% (Need 60%+)', '#b45309', 4500); } catch (_) {}
-            } else if (reversalColor === 'GREEN' && upperWick > upperWickLimit) {
-              try { topNote('BUY blocked: Upper Wick ' + (upperWick / bodySize * 100).toFixed(1) + '% (Max 25%)', '#b45309', 4500); } catch (_) {}
-            } else if (reversalColor === 'RED' && lowerWick > lowerWickLimit) {
-              try { topNote('SELL blocked: Lower Wick ' + (lowerWick / bodySize * 100).toFixed(1) + '% (Max 25%)', '#b45309', 4500); } catch (_) {}
-            } else if (isExhaustionCandle) {
-              try { topNote('M' + TF + ' entry blocked: Exhaustion candle (' + (totalRange / priorFiveAverageRange).toFixed(2) + 'x avg range)', '#b45309', 4500); } catch (_) {}
-            } else if (m1DashboardIsChop()) {
-              try { topNote('M' + TF + ' entry blocked: CHOP market', '#b45309', 4000); } catch (_) {}
-            } else if (!trendMatches) {
-              try { topNote('M' + TF + ' entry blocked: trend ' + trendDirection + ' does not match ' + signalDirection, '#b45309', 4500); } catch (_) {}
-            } else {
-              m1PatternPending = {
-                targetCandleT: candleT,
-                dir: signalDirection,
-                bodyPercentage: bodyPercentage,
-                previousBody: previousBody,
-                reversalBody: bodySize,
-                upperWick: upperWick,
-                lowerWick: lowerWick,
-                reversalCandleT: Number(reversal.t),
-                trendDirection: trendDirection
-              };
-            }
-          }
-        }
-      }
-
-      const pending = m1PatternPending;
-      if (!pending || pending.targetCandleT !== candleT) return;
-      // Only enter in the first 0-2 seconds of the next candle.
-      if (elapsedMs > 2000) { m1PatternPending = null; return; }
-      if (sym !== activeSym || !Number.isFinite(price) || priceAgeMs() > 3000) return;
-      if (m1DashboardIsChop()) {
-        try { topNote('M1 entry blocked: CHOP market', '#b45309', 4000); } catch (_) {}
-        m1PatternPending = null;
-        return;
-      }
-      if (trades.some(function (tr) { return !tr.done && tr.sym === sym; }) || lastEntryMin === candleT) {
-        m1PatternPending = null;
-        return;
-      }
-      const cooldown = m1SimpleEntryFilter();
-      if (!cooldown.ok) {
-        try { topNote('M1 entry blocked: ' + cooldown.reason, '#b45309', 4000); } catch (_) {}
-        m1PatternPending = null;
-        return;
-      }
-
-      const elapsedSec = elapsedMs / 1000;
-      const event = {
-        dir: pending.dir,
-        score: 1,
-        tier: 3,
-        left: Math.max(0, TF * 60 - elapsedSec),
-        regime: 'M' + TF + '_EARLY_REVERSAL_60_BODY',
-        trend: pending.trendDirection || (pending.dir === 'BUY' ? 'UP' : 'DOWN'),
-        smcEntryReason: 'Early reversal: ' + (pending.dir === 'BUY' ? 'RED to GREEN' : 'GREEN to RED') +
-          '; new body ' + pending.reversalBody.toFixed(6) +
-          ' > previous body ' + pending.previousBody.toFixed(6) +
-          '; body ' + pending.bodyPercentage.toFixed(1) +
-          '%; ' + TF + 'm trend ' + (pending.trendDirection || 'UNKNOWN') + '; entry ' + elapsedSec.toFixed(2) + 's into next candle',
-        smcContextBias: 'EARLY_REVERSAL',
-        smcTimingDirection: pending.dir,
-        setupFingerprint: null,
-        guardTags: ['FIRST_OPPOSITE_COLOR_CANDLE', 'REVERSAL_BODY_LARGER', 'BODY_GE_60_PERCENT', 'NO_LATE_ENTRY', 'CHOP_BLOCKED']
-      };
-      m1PatternPending = null;
-      try { startTrade(event); }
-      catch (err) { runtimeLog('error', 'M1 early-reversal entry failed', err); }
-    }
-
     // M1 direction switch. Set M1_CANDLE_ONLY=false to restore the previous SMC indicator path.
     function m1ConfirmEligible(ev, E) {
-      if (TF === 1) return false; // legacy M1 signal approval is disconnected.
-      if (TF !== 1 || !ev || !ev.ready) return false;
+      if (!ev || !ev.ready || !ev.canTrade) return false;
       if (fixPending || (restUntil && Date.now() < restUntil) || feedGapGuard.block(srvNow())) return false;
-      if (M1_CANDLE_ONLY) {
-        const d = m1CandleOnlyDecision(ev);
-        if (!d.ok) { ev.candleOnlyReject = d.reason; return false; }
-        ev.dir = d.dir;
-        ev.score = d.score;
-        ev.smcEntryReason = d.reason;
-        ev.smcContextBias = 'CANDLE_ONLY';
-        ev.smcTimingDirection = d.dir;
-        ev.setupFingerprint = null;
-        return true;
-      }
-      let gate;
-      try { gate = CSP_SMC.beforeEntry(ev, ev.left); } catch (_) { return false; }
-      if (!gate || !gate.ok || !gate.decision) return false;
-      ev.dir = gate.decision.direction;
-      ev.setupFingerprint = gate.fingerprint || null;
-      ev.smcEntryReason = (gate.decision.reasons || []).join('; ') || 'Tick-flow timing approved';
-      ev.smcContextBias = gate.decision.contextBias || 'NEUTRAL'; ev.smcBiasBonusApplied=gate.decision.biasBonusApplied||0; ev.smcBiasPenaltyApplied=gate.decision.biasPenaltyApplied||0;
-      ev.smcTimingDirection = gate.decision.timingDirection || gate.decision.direction;
-      return true;
+      if (Number(ev.tier || 0) < 1 || Math.abs(Number(ev.score || 0)) < 4.0) return false;
+      if (E && E.needTrend && ((ev.dir === 'BUY' && ev.trend !== 'U') || (ev.dir === 'SELL' && ev.trend !== 'D'))) return false;
+      return ev.dir === 'BUY' || ev.dir === 'SELL';
     }
 
     // v16: final fresh validation shared by CONFIRM and PULLBACK. Scoped strictly to 1M.
     function validateEntry1M(a, left) {
-      if (TF === 1) return {ok:false,reason:'M1 legacy validation disconnected'};
       if (TF !== 1) return { ok: true, ev: null };
-      if (!a || !cur || !price || priceAgeMs() > 3000 || feedGapGuard.block(srvNow()))
-        return { ok: false, reason: '\u09a1\u09c7\u099f\u09be \u09aa\u09c1\u09b0\u09cb\u09a8\u09cb \u09ac\u09be feed gap \u0986\u099b\u09c7' };
+      if (!a || !cur || !Number.isFinite(price) || priceAgeMs() > 3000 || feedGapGuard.block(srvNow()))
+        return { ok: false, reason: 'Fresh M1 market data unavailable' };
       let fresh;
-      try { fresh = evaluate(); } catch (e) { return { ok: false, reason: '\u09b8\u09b0\u09cd\u09ac\u09b6\u09c7\u09b7 \u09ac\u09bf\u09b6\u09cd\u09b2\u09c7\u09b7\u09a3 \u09ac\u09cd\u09af\u09b0\u09cd\u09a5' }; }
-      if (!fresh || !fresh.ready) return { ok: false, reason: fresh && fresh.reason ? fresh.reason : '\u09b8\u09b0\u09cd\u09ac\u09b6\u09c7\u09b7 market data \u09aa\u09cd\u09b0\u09b8\u09cd\u09a4\u09c1\u09a4 \u09a8\u09df' };
-      if (M1_CANDLE_ONLY) {
-        const candleDecision = m1CandleOnlyDecision(fresh);
-        if (!candleDecision.ok) return { ok:false, reason:candleDecision.reason };
-        fresh.dir = candleDecision.dir;
-        fresh.score = candleDecision.score;
-        fresh.smcEntryReason = candleDecision.reason;
-        fresh.smcContextBias = 'CANDLE_ONLY';
-        fresh.smcTimingDirection = candleDecision.dir;
-        fresh.setupFingerprint = null;
-        fresh.guardTags = ['INDICATORS_DISABLED_CANDLE_ONLY'];
-        return { ok:true, ev:fresh };
-      }
-      let gate;
-      try { gate = CSP_SMC.beforeEntry(fresh, left); }
-      catch (e) { return { ok: false, reason: 'SMC decision error: ' + String(e && e.message || e) }; }
-      if (!gate || !gate.ok) return { ok: false, reason: gate && gate.reason || 'M1 decision rejected' };
-      // The tick-flow/absorption decision is the sole M1 direction authority.
-      fresh.dir = gate.decision.direction;
-      fresh.setupFingerprint = gate.fingerprint || null;
-      fresh.smcEntryReason = gate.reason;
-      fresh.smcContextBias = gate.contextBias || 'NONE';
-      fresh.smcTimingDirection = gate.timingDirection || gate.decision.direction;
-      if (fresh.dir !== 'BUY' && fresh.dir !== 'SELL') return { ok: false, reason: 'M1 timing direction unavailable' };
-      // v1.10 hard market-condition veto (closed-candle EMA3/EMA8 trend + ATR sanity)
-      // and learned loss-signature veto. A veto only skips THIS attempt; the arm
-      // stays alive and retries, so trading never stops - only bad entries are skipped.
-      // v1.11: trend misalignment is now LOG-ONLY (tagged into the journal, entry proceeds).
-      const gq = entryQualityGuard(fresh.dir);
-      if (!gq.ok) { guardVetoNote('trend/atr', gq.reason); return { ok: false, reason: gq.reason }; }
-      if (gq.tag) {
-        fresh.guardTags = [gq.tag];
-        try { console.info('[CSP v1.11 Guard] entry tagged (not blocked): ' + gq.tag + ' sep=' + gq.trendSep); } catch (_) {}
-      }
-      const gl = lossSignatureGuard(fresh, left);
-      if (!gl.ok) return { ok: false, reason: gl.reason };
-      // v1.12 SOFT wrong-entry prevention (skip-and-rearm, never an entry stop):
-      // 1) swing/reversal spike -> brief wait for flow to settle (top observed loss cause)
-      const ss = swingSoftSkip(fresh);
-      if (ss) { softSkipNote(ss.tag, ss.detail); fresh.guardTags = (fresh.guardTags || []).concat(ss.tag); return { ok: false, reason: '\u09b8\u09ab\u099f-\u0985\u09aa\u09c7\u0995\u09cd\u09b7\u09be: ' + ss.detail, softMs: ss.ms }; }
-      // 2) learned weak timing bucket (>= 30 approved shadow samples, WR < 45%) -> skip this second
-      const wb = weakBucketSoftSkip(left);
-      if (wb) { softSkipNote(wb.tag, wb.detail); fresh.guardTags = (fresh.guardTags || []).concat(wb.tag); return { ok: false, reason: '\u09b8\u09ab\u099f-\u0985\u09aa\u09c7\u0995\u09cd\u09b7\u09be: ' + wb.detail, softMs: wb.ms }; }
-      // v1.13: 3) immediate-flow confluence against the entry (tick drift + closed candles) -> soft wait
-      const fa = flowAgainstSoftSkip(fresh);
-      if (fa) { softSkipNote(fa.tag, fa.detail); fresh.guardTags = (fresh.guardTags || []).concat(fa.tag); return { ok: false, reason: '\u09b8\u09ab\u099f-\u0985\u09aa\u09c7\u0995\u09cd\u09b7\u09be: ' + fa.detail, softMs: fa.ms }; }
-      // v1.13: 4) RSI extreme WITH the signal direction (buying >= 78 / selling <= 22) -> soft wait
-      const re_ = rsiExtremeSoftSkip(fresh);
-      if (re_) { softSkipNote(re_.tag, re_.detail); fresh.guardTags = (fresh.guardTags || []).concat(re_.tag); return { ok: false, reason: '\u09b8\u09ab\u099f-\u0985\u09aa\u09c7\u0995\u09cd\u09b7\u09be: ' + re_.detail, softMs: re_.ms }; }
-      // v1.14: 5) evidence-activated selectivity (hot hour / sideways+swing) - a too-weak
-      // score for the raised bar skips THIS attempt only; a strong score enters as usual.
-      const es = evidenceSelectivity(fresh, gate);
-      if (es) { softSkipNote(es.tag, es.detail); fresh.guardTags = (fresh.guardTags || []).concat(es.tag); return { ok: false, reason: '\u09b8\u09bf\u09b2\u09c7\u0995\u099f\u09bf\u09ad-\u09b8\u09cd\u0995\u09bf\u09aa: ' + es.detail, softMs: es.ms || 2500 }; }
-      // v1.16 HARD TIMING ENFORCEMENT - last line of defense, AFTER all other
-      // guards. The evidence-proven entry window is now a HARD gate on the final
-      // placement (previously the M1 path had NO time-left gate at all, which let
-      // a 14s-left entry through even though the journal floor was 20s).
-      // Time-left is re-computed here from the candle anchor with two clock
-      // sources and the MORE CONSERVATIVE (smaller) value wins, so a stale or
-      // throttled caller can never smuggle a late entry past the floor.
-      const leftHard = candleLeftNow();
-      const leftUse = isFinite(leftHard) ? Math.min(leftHard, isFinite(left) ? left : leftHard) : left;
-      const winHard = timingWindowNow();
-      if (!isFinite(leftUse) || leftUse < winHard.floor) {
-        SOFT_SKIP.timing_floor += 1;
-        try { CSP_SMC.countReject('timingFloor'); } catch (_) {}
-        const whyFloor = '\u099f\u09be\u0987\u09ae\u09bf\u0982-\u09ab\u09cd\u09b2\u09cb\u09b0: \u09ac\u09be\u0995\u09bf ' + (isFinite(leftUse) ? leftUse : '?') + 's \u2014 \u09aa\u09cd\u09b0\u09ae\u09be\u09a3\u09bf\u09a4 \u099c\u09be\u09a8\u09be\u09b2\u09be\u09b0 \u09a8\u09bf\u099a\u09c7 (' + winHard.floor + 's)';
-        aiNote = whyFloor + ' | \u098f\u09a8\u09cd\u099f\u09cd\u09b0\u09bf-\u099c\u09be\u09a8\u09be\u09b2\u09be: ' + winHard.floor + '-' + winHard.cap + 's';
-        return { ok: false, reason: whyFloor, softMs: 1500 };
-      }
-      if (leftUse > winHard.cap) {
-        // Human-style timing discipline: let the candle develop; a fresh-candle
-        // edge entry is refused unless the score is exceptional (+0.05 over bar).
-        let exc = false;
-        try {
-          const E3 = eff();
-          const sc = isFinite(fresh.score) ? Math.abs(fresh.score) : 0;
-          const th = Number(((safeSMCState().config || {}).scoreThreshold)) || (E3 && isFinite(E3.score) ? E3.score : 0);
-          exc = isFinite(th) && sc >= th + 0.05;
-        } catch (_) {}
-        if (!exc) {
-          SOFT_SKIP.timing_edge += 1;
-          try { CSP_SMC.countReject('timingEdge'); } catch (_) {}
-          const whyEdge = '\u099f\u09be\u0987\u09ae\u09bf\u0982-\u098f\u099c: \u0995\u09cd\u09af\u09be\u09a8\u09cd\u09a1\u09c7\u09b2 \u098f\u0996\u09a8\u09cb \u09a4\u09b0\u09c1\u09a3 (\u09ac\u09be\u0995\u09bf ' + leftUse + 's > ' + winHard.cap + 's) \u2014 \u09b8\u09cd\u0995\u09cb\u09b0 \u09ac\u09cd\u09af\u09a4\u09bf\u0995\u09cd\u09b0\u09ae\u09c0 \u09a8\u09af\u09bc';
-          aiNote = whyEdge + ' | \u098f\u09a8\u09cd\u099f\u09cd\u09b0\u09bf-\u099c\u09be\u09a8\u09be\u09b2\u09be: ' + winHard.floor + '-' + winHard.cap + 's';
-          return { ok: false, reason: whyEdge, softMs: 2500 };
-        }
-        fresh.guardTags = (fresh.guardTags || []).concat('timing_edge_exception');
-      }
+      try { fresh = evaluate(); }
+      catch (e) { return { ok: false, reason: 'Native M1 analysis failed: ' + String(e && e.message || e) }; }
+      if (!fresh || !fresh.ready || !fresh.canTrade)
+        return { ok: false, reason: fresh && fresh.why ? fresh.why : 'Native M1 strategy did not approve entry' };
+      if (Number(fresh.tier || 0) < 1 || Math.abs(Number(fresh.score || 0)) < 4.0)
+        return { ok: false, reason: 'Requires Tier 1+ and Score 4.0+' };
+      const E = eff();
+      if (E.needTrend && ((fresh.dir === 'BUY' && fresh.trend !== 'U') || (fresh.dir === 'SELL' && fresh.trend !== 'D')))
+        return { ok: false, reason: 'Native trend alignment required' };
+      if (fresh.dir !== 'BUY' && fresh.dir !== 'SELL')
+        return { ok: false, reason: 'Native strategy direction unavailable' };
       return { ok: true, ev: fresh };
     }
 
     // the entry itself (used by both entry modes)
     function doEnter(a, left) {
-      if (TF === 1) return; // M1 legacy arm path is disabled; only direct tick-follow may enter.
       if (fixPending || (restUntil && Date.now() < restUntil) || trades.length || !cur) { if (TF === 1) { if (trades.length) CSP_SMC.countReject('openTrade'); else if (restUntil && Date.now() < restUntil) CSP_SMC.countReject('cooldown'); else CSP_SMC.countReject('other'); } arm = null; return; }
       if (TF === 1) {
         const check = validateEntry1M(a, left);
@@ -5208,7 +4978,6 @@ trades.push({
 
     // runs about 4 times per second while a signal is armed: tracks the price, handles failure / timeout, and in PULLBACK mode the entry
     function armFast() {
-      if (TF === 1) return; // M1 tick-follow entries are processed synchronously on accepted ticks.
       if (!arm || trades.length || !cur || price === null) return;
       const a = arm;
       if (a.t !== cur.t) { arm = null; return; }
@@ -5307,8 +5076,7 @@ trades.push({
       // Independent event stream: the legacy scanner candle pipeline remains unchanged.
       try { dataCollector.ingest({ symbol: sym, timestamp: tsMs, price: p, source: 'websocket' }); } catch (collectorError) { fail('data-collector', collectorError); }
       buildTick(tsMs, p, false);
-      // M1/M3 entries use completed reversal candles and the first 0-2s of next candle.
-      if (TF === 1 || TF === 3) m1ProcessTwoCandleEntry(tsMs, sym);
+      // M1/M3 use the native weighted strategy engine below.
       rt.push({ t: tsMs, p: p });
       if (rt.length > 1200) rt.shift();
       if (TF === 1 && cur) {
@@ -6116,7 +5884,6 @@ trades.push({
 
     // ---------- per-second work ----------
     function secondTick() {
-      if (TF === 1) return; // no candle/indicator/trend/learner decision path in M1.
       lastEvalAt = Date.now();
       if (cur && leanCandle !== cur.t) { leanHist = []; leanCandle = cur.t; }
       if (arm && (!cur || arm.t !== cur.t)) arm = null;
@@ -7228,16 +6995,11 @@ trades.push({
         if (fixPending && nowT - fixStart > CFG.FIX_MAX_WAIT_SEC * 1000) { fixPending = false; } // v1.17.1: no rest period
         if (nowT - stats.t0 >= CFG.WINDOW_H * 3600000) rollWindow();
 
-        if (TF === 1) {
-          // M1 legacy candle/indicator/arm pipeline is disconnected from entry decisions.
-          arm = null;
-        } else {
-          if (sec !== lastEvalSec) {
-            lastEvalSec = sec;
-            secondTick();
-          }
-          armFast();
+        if (sec !== lastEvalSec) {
+          lastEvalSec = sec;
+          secondTick();
         }
+        armFast();
         if (priceTime && nowT - priceTime > 60000) status = 'No price for over a minute (live markets are closed on weekends; OTC markets stay open)';
         else if (wsTicks > 0 && nowT - priceTime < CFG.STALE_SEC * 1000) status = 'Live: Pocket Option stream';
         else if (wsTicks === 0 && wsMsgs > 0) status = 'WS connected, no price ticks parsed';
@@ -7351,19 +7113,4 @@ trades.push({
       };
     }
   }
-})();// ==UserScript==
-// @name         New Userscript
-// @namespace    http://tampermonkey.net/
-// @version      2026-12-21
-// @description  try to take over the world!
-// @author       You
-// @match        https://*/*
-// @icon         data:image/gif;base64,R0lGODlhAQABAAAAACH5BAEKAAEALAAAAAABAAEAAAICTAEAOw==
-// @grant        none
-// ==/UserScript==
-
-(function() {
-    'use strict';
-
-    // Your code here...
 })();
