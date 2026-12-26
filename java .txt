@@ -1,8 +1,8 @@
 // ==UserScript==
 // @name         CSP M1 Live Tick Follow + Real Bot Panels
 // @namespace local.signal.scanner.v18
-// @version      1.38.0
-// @description M1 two-closed-candle 60% body strategy with 10-minute loss cooldown, journal and opt-in order click
+// @version      1.39.0
+// @description M1 early reversal entry: opposite-color stronger candle, 60% body, no late entries, CHOP blocked
 // v1.18.0: AUTO-CLICK module added - on entry, auto-clicks the Pocket Option BUY/SELL buttons
 // in REVERSE of the bot direction (bot SELL -> site BUY, bot BUY -> site SELL), toggleable,
 // persisted, never touches the dollar amount (read-only).
@@ -4769,39 +4769,64 @@ trades.push({
       return { ok:true, dir:dir, score:score, reason:'Candle-only: seq3/5/10 + candle patterns + live candle' };
     }
 
-    // M1 entry rule: two consecutive closed candles must share a direction;
-    // the second candle must have a body >= 60% of its full high-low range.
-    // Enter only 2-3 seconds into the following candle, using its live tick.
+    // M1 early reversal: the latest closed candle must reverse the previous candle,
+    // have a larger body, and a body/range ratio of at least 60%.
+    // One entry only, in the first 2-3 seconds of the immediately following candle.
+    function m1DashboardIsChop() {
+      try {
+        const state = safeSMCState() || {};
+        const features = state.features || {};
+        const decision = state.decision || {};
+        return String(features.regime || '').toUpperCase() === 'CHOP' ||
+          String(decision.regime || '').toUpperCase() === 'CHOP' ||
+          decision.block === true;
+      } catch (_) {
+        return false;
+      }
+    }
+
     function m1ProcessTwoCandleEntry(tsMs, sym) {
       if (TF !== 1 || !cur || !Number.isFinite(Number(tsMs))) return;
       const candleT = Number(cur.t);
       const elapsedMs = Number(tsMs) - candleT;
       if (elapsedMs < 0) return;
 
-      // Inspect the two just-closed candles once, on the first tick of this candle.
+      // Read the two completed adjacent candles once at the start of the next candle.
       if (m1PatternHandledCandle !== candleT) {
         m1PatternHandledCandle = candleT;
         m1PatternPending = null;
         const pair = candles.slice(-2);
         if (pair.length === 2) {
-          const first = pair[0], second = pair[1];
-          const firstColor = Number(first.c) > Number(first.o) ? 'GREEN' : (Number(first.c) < Number(first.o) ? 'RED' : 'FLAT');
-          const secondColor = Number(second.c) > Number(second.o) ? 'GREEN' : (Number(second.c) < Number(second.o) ? 'RED' : 'FLAT');
+          const previous = pair[0], reversal = pair[1];
+          const previousColor = Number(previous.c) > Number(previous.o) ? 'GREEN' :
+            (Number(previous.c) < Number(previous.o) ? 'RED' : 'FLAT');
+          const reversalColor = Number(reversal.c) > Number(reversal.o) ? 'GREEN' :
+            (Number(reversal.c) < Number(reversal.o) ? 'RED' : 'FLAT');
           const candlesAreConsecutive =
-            Number(second.t) - Number(first.t) === PER &&
-            candleT - Number(second.t) === PER;
-          if (candlesAreConsecutive && firstColor !== 'FLAT' && firstColor === secondColor) {
-            const totalRange = Number(second.h) - Number(second.l);
-            const bodySize = Math.abs(Number(second.c) - Number(second.o));
+            Number(reversal.t) - Number(previous.t) === PER &&
+            candleT - Number(reversal.t) === PER;
+
+          if (candlesAreConsecutive && previousColor !== 'FLAT' &&
+              reversalColor !== 'FLAT' && previousColor !== reversalColor) {
+            const previousBody = Math.abs(Number(previous.c) - Number(previous.o));
+            const totalRange = Number(reversal.h) - Number(reversal.l);
+            const bodySize = Math.abs(Number(reversal.c) - Number(reversal.o));
             const bodyPercentage = totalRange > 0 ? (bodySize / totalRange) * 100 : 0;
-            if (bodyPercentage < 60) {
+
+            if (bodySize <= previousBody) {
+              try { topNote('Blocked: Reversal body is not larger than previous candle', '#b45309', 4000); } catch (_) {}
+            } else if (bodyPercentage < 60) {
               try { topNote('Blocked: Body ' + bodyPercentage.toFixed(1) + '% (Need 60%+)', '#b45309', 4500); } catch (_) {}
+            } else if (m1DashboardIsChop()) {
+              try { topNote('M1 entry blocked: CHOP market', '#b45309', 4000); } catch (_) {}
             } else {
               m1PatternPending = {
                 targetCandleT: candleT,
-                dir: secondColor === 'GREEN' ? 'BUY' : 'SELL',
+                dir: reversalColor === 'GREEN' ? 'BUY' : 'SELL',
                 bodyPercentage: bodyPercentage,
-                secondCandleT: Number(second.t)
+                previousBody: previousBody,
+                reversalBody: bodySize,
+                reversalCandleT: Number(reversal.t)
               };
             }
           }
@@ -4810,9 +4835,15 @@ trades.push({
 
       const pending = m1PatternPending;
       if (!pending || pending.targetCandleT !== candleT) return;
+      // Never chase the signal: if the first 2-3 second window is missed, discard it.
       if (elapsedMs > 3000) { m1PatternPending = null; return; }
       if (elapsedMs < 2000) return;
       if (sym !== activeSym || !Number.isFinite(price) || priceAgeMs() > 3000) return;
+      if (m1DashboardIsChop()) {
+        try { topNote('M1 entry blocked: CHOP market', '#b45309', 4000); } catch (_) {}
+        m1PatternPending = null;
+        return;
+      }
       if (trades.some(function (tr) { return !tr.done && tr.sym === sym; }) || lastEntryMin === candleT) {
         m1PatternPending = null;
         return;
@@ -4830,19 +4861,21 @@ trades.push({
         score: 1,
         tier: 3,
         left: Math.max(0, 60 - elapsedSec),
-        regime: 'M1_TWO_CLOSED_CANDLES_60_BODY',
+        regime: 'M1_EARLY_REVERSAL_60_BODY',
         trend: pending.dir === 'BUY' ? 'UP' : 'DOWN',
-        smcEntryReason: 'Two consecutive ' + (pending.dir === 'BUY' ? 'GREEN' : 'RED') +
-          ' closed candles; second body ' + pending.bodyPercentage.toFixed(1) +
-          '%; entry ' + elapsedSec.toFixed(2) + 's after third candle opened',
-        smcContextBias: 'TWO_CANDLE_60_BODY',
+        smcEntryReason: 'Early reversal: ' + (pending.dir === 'BUY' ? 'RED to GREEN' : 'GREEN to RED') +
+          '; new body ' + pending.reversalBody.toFixed(6) +
+          ' > previous body ' + pending.previousBody.toFixed(6) +
+          '; body ' + pending.bodyPercentage.toFixed(1) +
+          '%; entry ' + elapsedSec.toFixed(2) + 's into next candle',
+        smcContextBias: 'EARLY_REVERSAL',
         smcTimingDirection: pending.dir,
         setupFingerprint: null,
-        guardTags: ['TWO_CONSECUTIVE_SAME_COLOR', 'SECOND_CANDLE_BODY_GE_60', 'ENTRY_2_TO_3_SECONDS_AFTER_OPEN']
+        guardTags: ['FIRST_OPPOSITE_COLOR_CANDLE', 'REVERSAL_BODY_LARGER', 'BODY_GE_60_PERCENT', 'NO_LATE_ENTRY', 'CHOP_BLOCKED']
       };
       m1PatternPending = null;
       try { startTrade(event); }
-      catch (err) { runtimeLog('error', 'M1 two-candle entry failed', err); }
+      catch (err) { runtimeLog('error', 'M1 early-reversal entry failed', err); }
     }
 
     // M1 direction switch. Set M1_CANDLE_ONLY=false to restore the previous SMC indicator path.
