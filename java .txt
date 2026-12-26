@@ -4786,10 +4786,16 @@ trades.push({
       } catch (_) { return false; }
     }
     function m3IsTradeAction(el) {
+      // Only reject an actual BUY/SELL control, not a broad panel ancestor
+      // that happens to contain both trade buttons elsewhere.
       let n = el;
-      for (let i = 0; n && i < 5; i++, n = n.parentElement) {
-        const tx = String(n.innerText || n.textContent || '').trim();
-        if (/(^|\b)(buy|sell|call|put)(\b|$)/i.test(tx)) return true;
+      for (let i = 0; n && i < 4; i++, n = n.parentElement) {
+        const tag = String(n.tagName || '').toLowerCase();
+        const role = n.getAttribute && n.getAttribute('role');
+        const label = String((n.getAttribute && (n.getAttribute('aria-label') || n.getAttribute('title'))) || '');
+        const tx = String(n.innerText || n.textContent || '').replace(/\s+/g, ' ').trim();
+        const isControl = tag === 'button' || role === 'button' || /^(buy|sell|call|put)$/i.test(label.trim());
+        if (isControl && /(^|\b)(buy|sell|call|put)(\b|$)/i.test(label + ' ' + tx)) return true;
       }
       return false;
     }
