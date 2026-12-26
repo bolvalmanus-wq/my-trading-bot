@@ -560,7 +560,7 @@
       try { sSet(M1_FILTER_STATE_KEY, m1FilterState); } catch (_) {}
     }
     function m1SimpleEntryFilter() {
-      if (TF !== 1) return { ok: true };
+      if (TF !== 1 && TF !== 3) return { ok: true };
       const now = Date.now();
       if (now < m1FilterState.lossPauseUntil) {
         return { ok: false, reason: '10-minute cooldown after 2 consecutive losses (' + Math.ceil((m1FilterState.lossPauseUntil-now)/1000) + 's remaining)' };
@@ -568,7 +568,7 @@
       return { ok: true };
     }
     function m1RecordLossStreak(result) {
-      if (TF !== 1 || (result !== 'WIN' && result !== 'LOSS')) return;
+      if ((TF !== 1 && TF !== 3) || (result !== 'WIN' && result !== 'LOSS')) return;
       if (result === 'WIN') {
         m1FilterState.lossStreak = 0;
       } else {
@@ -4515,6 +4515,7 @@ function __CSPV13VirtualEngine(options) {
       fixPending = false;
       restUntil = 0;
       rebuildFromTicks();
+      if (TF === 3) { try { m3EnsurePocketDuration(); } catch (_) {} }
       watch = { ready: false, reason: TF + ' minute candles', parts: [], score: 0, need: MODES[modeIdx].score, dir: '', why: '' };
       reportSig = '';
     }
@@ -4575,8 +4576,8 @@ function __CSPV13VirtualEngine(options) {
       e.mfe = Math.round(mfeA * 100) / 100;
       e.mae = maxAdverseMove;
       e.res = result;
-      if (TF === 1) {
-        try { m1RecordLossStreak(result); } catch (filterErr) { runtimeLog('warn', 'M1 loss cooldown state update failed', filterErr); }
+      if (TF === 1 || TF === 3) {
+        try { m1RecordLossStreak(result); } catch (filterErr) { runtimeLog('warn', 'M1/M3 loss cooldown state update failed', filterErr); }
       }
       e.approx = TF === 1 ? false : ((tr.endTs - tr.lastTs) > 8000);
       e.mae = TF === 1 ? maxAdverseMove : Math.round(tr.mae / atrU * 100) / 100;
@@ -4673,7 +4674,8 @@ function __CSPV13VirtualEngine(options) {
     }
 
     function startTrade(ev) {
-      if (TF === 1) {
+      if (TF === 3) { try { m3EnsurePocketDuration(); } catch (_) {} }
+      if (TF === 1 || TF === 3) {
         const simpleGate = m1SimpleEntryFilter();
         if (!simpleGate.ok) {
           try { topNote('M1 entry blocked: ' + simpleGate.reason, '#b45309', 3500); } catch (_) {}
@@ -4731,7 +4733,7 @@ function __CSPV13VirtualEngine(options) {
       }
       try { CSP_SMC.journalEntry(log, ev); } catch (journalEntryError) { log.smcJournalError = String(journalEntryError && journalEntryError.message || journalEntryError); }
 trades.push({
-        sym: sym, dir: ev.dir, tier: ev.tier, entry: price, entryTs: priceTs, endTs: TF === 1 ? priceTs + 60000 : cur.t + PER,
+        sym: sym, dir: ev.dir, tier: ev.tier, entry: price, entryTs: priceTs, endTs: (TF === 1 || TF === 3) ? priceTs + TF * 60000 : cur.t + PER,
         lastTs: priceTs, lastPx: price, profMs: 0, lastProf: false, done: false, log: log,
         flowStartBuyerPct: TF===1&&safeSMCState().features&&safeSMCState().features.tickFlowWindows&&safeSMCState().features.tickFlowWindows['10s']?Number(safeSMCState().features.tickFlowWindows['10s'].buyerPct):null, flowUpTicks:0, flowDownTicks:0, flowLastPx:price, flowReversed:false, flowAligned:false,
         left0: ev.left, t0: Date.now(), k2: ev.k2, rb: rb, atr: ev.atr, mfe: 0, mae: 0,
@@ -4772,6 +4774,102 @@ trades.push({
     // M1 early reversal: the latest closed candle must reverse the previous candle,
     // have a larger body, and a body/range ratio of at least 60%.
     // One entry only, in the first 2-3 seconds of the immediately following candle.
+
+    // Best-effort Pocket Option duration selector: exact visible text only.
+    // It never clicks BUY/SELL or uses a guessed CSS selector.
+    let m3DurationSetInFlight = false;
+    function m3SafeVisible(el) {
+      try {
+        const r = el.getBoundingClientRect(), st = window.getComputedStyle(el);
+        return r.width > 0 && r.height > 0 && st.display !== 'none' &&
+          st.visibility !== 'hidden' && st.pointerEvents !== 'none';
+      } catch (_) { return false; }
+    }
+    function m3IsTradeAction(el) {
+      let n = el;
+      for (let i = 0; n && i < 5; i++, n = n.parentElement) {
+        const tx = String(n.innerText || n.textContent || '').trim();
+        if (/(^|\\b)(buy|sell|call|put)(\\b|$)/i.test(tx)) return true;
+      }
+      return false;
+    }
+    function m3ClickExactText(pattern, allowTimeLabel) {
+      try {
+        const nodes = document.querySelectorAll('button,[role="button"],[tabindex],div,span,p');
+        let best = null, bestScore = Infinity;
+        for (let i = 0; i < nodes.length && i < 8000; i++) {
+          const el = nodes[i];
+          if (!m3SafeVisible(el) || m3IsTradeAction(el)) continue;
+          const tx = String(el.textContent || '').replace(/\\s+/g, ' ').trim();
+          if (!tx || tx.length > 24) continue;
+          if (!(pattern.test(tx) || (allowTimeLabel && /^00:\\d{2}:\\d{2}$/.test(tx)))) continue;
+          let target = el, clickable = false;
+          for (let j = 0; j < 4 && target; j++, target = target.parentElement) {
+            if (!target) break;
+            const tag = String(target.tagName || '').toLowerCase();
+            const role = target.getAttribute && target.getAttribute('role');
+            let cursor = '';
+            try { cursor = window.getComputedStyle(target).cursor; } catch (_) {}
+            if (tag === 'button' || role === 'button' ||
+                (target.hasAttribute && target.hasAttribute('tabindex')) || cursor === 'pointer') {
+              clickable = true; break;
+            }
+          }
+          if (!clickable || !target || !m3SafeVisible(target) || m3IsTradeAction(target)) continue;
+          const targetText = String(target.textContent || '').replace(/\\s+/g, ' ').trim();
+          if (!targetText || targetText.length > 60) continue;
+          const score = targetText.length + (String(target.tagName).toLowerCase() === 'button' ? 0 : 2);
+          if (score < bestScore) { best = target; bestScore = score; }
+        }
+        if (!best) return false;
+        best.click();
+        return true;
+      } catch (_) { return false; }
+    }
+    function m3EnsurePocketDuration() {
+      if (TF !== 3 || m3DurationSetInFlight) return false;
+      m3DurationSetInFlight = true;
+      let attempts = 0;
+      const finish = function (ok) {
+        m3DurationSetInFlight = false;
+        try {
+          if (ok) topNote('Pocket Option duration verified: 00:03:00', '#16a34a', 3500);
+          else topNote('Could not auto-set 3-minute duration. Select 00:03:00 manually; M3 signals remain enabled.', '#b45309', 5500);
+        } catch (_) {}
+      };
+      const tryOpen = function () {
+        attempts++;
+        const opened = m3ClickExactText(/^00:\\d{2}:\\d{2}$/, true);
+        if (!opened) {
+          if (attempts < 4) { setTimeout(tryOpen, 350); return; }
+          finish(false); return;
+        }
+        setTimeout(function () {
+          const selected = m3ClickExactText(/^(M3|00:03:00)$/i, false);
+          if (!selected) {
+            if (attempts < 4) { setTimeout(tryOpen, 450); return; }
+            finish(false); return;
+          }
+          setTimeout(function () {
+            let verified = false;
+            try {
+              const all = document.querySelectorAll('button,[role="button"],div,span,p');
+              for (let i = 0; i < all.length && i < 8000; i++) {
+                const el = all[i];
+                if (!m3SafeVisible(el) || m3IsTradeAction(el)) continue;
+                if (String(el.textContent || '').replace(/\\s+/g, ' ').trim() === '00:03:00') {
+                  verified = true; break;
+                }
+              }
+            } catch (_) {}
+            finish(verified);
+          }, 300);
+        }, 180);
+      };
+      tryOpen();
+      return true;
+    }
+
     function m1DashboardIsChop() {
       try {
         const state = safeSMCState() || {};
@@ -4786,7 +4884,7 @@ trades.push({
     }
 
     function m1ProcessTwoCandleEntry(tsMs, sym) {
-      if (TF !== 1 || !cur || !Number.isFinite(Number(tsMs))) return;
+      if ((TF !== 1 && TF !== 3) || !cur || !Number.isFinite(Number(tsMs))) return;
       const candleT = Number(cur.t);
       const elapsedMs = Number(tsMs) - candleT;
       if (elapsedMs < 0) return;
@@ -4832,6 +4930,20 @@ trades.push({
               priorFiveRanges.reduce(function (sum, range) { return sum + range; }, 0) / 5 : 0;
             const isExhaustionCandle = priorFiveAverageRange > 0 &&
               totalRange >= priorFiveAverageRange * 2.5;
+            // Net direction of the last three fully closed candles on active TF.
+            const trendBars = candles.slice(-3);
+            let trendDirection = 'NEUTRAL';
+            if (trendBars.length === 3) {
+              const trendStart = Number(trendBars[0].o);
+              const trendEnd = Number(trendBars[2].c);
+              if (Number.isFinite(trendStart) && Number.isFinite(trendEnd)) {
+                if (trendEnd > trendStart) trendDirection = 'UP';
+                else if (trendEnd < trendStart) trendDirection = 'DOWN';
+              }
+            }
+            const signalDirection = reversalColor === 'GREEN' ? 'BUY' : 'SELL';
+            const trendMatches = (signalDirection === 'BUY' && trendDirection === 'UP') ||
+              (signalDirection === 'SELL' && trendDirection === 'DOWN');
 
             if (bodySize <= previousBody) {
               try { topNote('Blocked: Reversal body is not larger than previous candle', '#b45309', 4000); } catch (_) {}
@@ -4842,19 +4954,22 @@ trades.push({
             } else if (reversalColor === 'RED' && lowerWick > lowerWickLimit) {
               try { topNote('SELL blocked: Lower Wick ' + (lowerWick / bodySize * 100).toFixed(1) + '% (Max 25%)', '#b45309', 4500); } catch (_) {}
             } else if (isExhaustionCandle) {
-              try { topNote('M1 entry blocked: Exhaustion candle (' + (totalRange / priorFiveAverageRange).toFixed(2) + 'x avg range)', '#b45309', 4500); } catch (_) {}
+              try { topNote('M' + TF + ' entry blocked: Exhaustion candle (' + (totalRange / priorFiveAverageRange).toFixed(2) + 'x avg range)', '#b45309', 4500); } catch (_) {}
             } else if (m1DashboardIsChop()) {
-              try { topNote('M1 entry blocked: CHOP market', '#b45309', 4000); } catch (_) {}
+              try { topNote('M' + TF + ' entry blocked: CHOP market', '#b45309', 4000); } catch (_) {}
+            } else if (!trendMatches) {
+              try { topNote('M' + TF + ' entry blocked: trend ' + trendDirection + ' does not match ' + signalDirection, '#b45309', 4500); } catch (_) {}
             } else {
               m1PatternPending = {
                 targetCandleT: candleT,
-                dir: reversalColor === 'GREEN' ? 'BUY' : 'SELL',
+                dir: signalDirection,
                 bodyPercentage: bodyPercentage,
                 previousBody: previousBody,
                 reversalBody: bodySize,
                 upperWick: upperWick,
                 lowerWick: lowerWick,
-                reversalCandleT: Number(reversal.t)
+                reversalCandleT: Number(reversal.t),
+                trendDirection: trendDirection
               };
             }
           }
@@ -4863,9 +4978,8 @@ trades.push({
 
       const pending = m1PatternPending;
       if (!pending || pending.targetCandleT !== candleT) return;
-      // Never chase the signal: if the first 2-3 second window is missed, discard it.
-      if (elapsedMs > 3000) { m1PatternPending = null; return; }
-      if (elapsedMs < 2000) return;
+      // Only enter in the first 0-2 seconds of the next candle.
+      if (elapsedMs > 2000) { m1PatternPending = null; return; }
       if (sym !== activeSym || !Number.isFinite(price) || priceAgeMs() > 3000) return;
       if (m1DashboardIsChop()) {
         try { topNote('M1 entry blocked: CHOP market', '#b45309', 4000); } catch (_) {}
@@ -4888,14 +5002,14 @@ trades.push({
         dir: pending.dir,
         score: 1,
         tier: 3,
-        left: Math.max(0, 60 - elapsedSec),
-        regime: 'M1_EARLY_REVERSAL_60_BODY',
-        trend: pending.dir === 'BUY' ? 'UP' : 'DOWN',
+        left: Math.max(0, TF * 60 - elapsedSec),
+        regime: 'M' + TF + '_EARLY_REVERSAL_60_BODY',
+        trend: pending.trendDirection || (pending.dir === 'BUY' ? 'UP' : 'DOWN'),
         smcEntryReason: 'Early reversal: ' + (pending.dir === 'BUY' ? 'RED to GREEN' : 'GREEN to RED') +
           '; new body ' + pending.reversalBody.toFixed(6) +
           ' > previous body ' + pending.previousBody.toFixed(6) +
           '; body ' + pending.bodyPercentage.toFixed(1) +
-          '%; entry ' + elapsedSec.toFixed(2) + 's into next candle',
+          '%; ' + TF + 'm trend ' + (pending.trendDirection || 'UNKNOWN') + '; entry ' + elapsedSec.toFixed(2) + 's into next candle',
         smcContextBias: 'EARLY_REVERSAL',
         smcTimingDirection: pending.dir,
         setupFingerprint: null,
@@ -5187,8 +5301,8 @@ trades.push({
       // Independent event stream: the legacy scanner candle pipeline remains unchanged.
       try { dataCollector.ingest({ symbol: sym, timestamp: tsMs, price: p, source: 'websocket' }); } catch (collectorError) { fail('data-collector', collectorError); }
       buildTick(tsMs, p, false);
-      // M1 entries are based only on the two completed candles and the 2-3s entry window.
-      if (TF === 1) m1ProcessTwoCandleEntry(tsMs, sym);
+      // M1/M3 entries use completed reversal candles and the first 0-2s of next candle.
+      if (TF === 1 || TF === 3) m1ProcessTwoCandleEntry(tsMs, sym);
       rt.push({ t: tsMs, p: p });
       if (rt.length > 1200) rt.shift();
       if (TF === 1 && cur) {
