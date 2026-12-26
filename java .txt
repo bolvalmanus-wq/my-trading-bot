@@ -1,8 +1,8 @@
 // ==UserScript==
 // @name         CSP M1 Live Tick Follow + Real Bot Panels
 // @namespace local.signal.scanner.v18
-// @version      1.39.0
-// @description M1 early reversal entry: opposite-color stronger candle, 60% body, no late entries, CHOP blocked
+// @version      1.40.0
+// @description M1 early reversal entry: opposite-color stronger candle, 60% body, 25% directional wick filters, no late entries, CHOP blocked
 // v1.18.0: AUTO-CLICK module added - on entry, auto-clicks the Pocket Option BUY/SELL buttons
 // in REVERSE of the bot direction (bot SELL -> site BUY, bot BUY -> site SELL), toggleable,
 // persisted, never touches the dollar amount (read-only).
@@ -4809,14 +4809,26 @@ trades.push({
           if (candlesAreConsecutive && previousColor !== 'FLAT' &&
               reversalColor !== 'FLAT' && previousColor !== reversalColor) {
             const previousBody = Math.abs(Number(previous.c) - Number(previous.o));
-            const totalRange = Number(reversal.h) - Number(reversal.l);
-            const bodySize = Math.abs(Number(reversal.c) - Number(reversal.o));
+            const reversalOpen = Number(reversal.o);
+            const reversalClose = Number(reversal.c);
+            const reversalHigh = Number(reversal.h);
+            const reversalLow = Number(reversal.l);
+            const totalRange = reversalHigh - reversalLow;
+            const bodySize = Math.abs(reversalClose - reversalOpen);
             const bodyPercentage = totalRange > 0 ? (bodySize / totalRange) * 100 : 0;
+            const upperWick = Math.max(0, reversalHigh - Math.max(reversalOpen, reversalClose));
+            const lowerWick = Math.max(0, Math.min(reversalOpen, reversalClose) - reversalLow);
+            const upperWickLimit = bodySize * 0.25;
+            const lowerWickLimit = bodySize * 0.25;
 
             if (bodySize <= previousBody) {
               try { topNote('Blocked: Reversal body is not larger than previous candle', '#b45309', 4000); } catch (_) {}
             } else if (bodyPercentage < 60) {
               try { topNote('Blocked: Body ' + bodyPercentage.toFixed(1) + '% (Need 60%+)', '#b45309', 4500); } catch (_) {}
+            } else if (reversalColor === 'GREEN' && upperWick > upperWickLimit) {
+              try { topNote('BUY blocked: Upper Wick ' + (upperWick / bodySize * 100).toFixed(1) + '% (Max 25%)', '#b45309', 4500); } catch (_) {}
+            } else if (reversalColor === 'RED' && lowerWick > lowerWickLimit) {
+              try { topNote('SELL blocked: Lower Wick ' + (lowerWick / bodySize * 100).toFixed(1) + '% (Max 25%)', '#b45309', 4500); } catch (_) {}
             } else if (m1DashboardIsChop()) {
               try { topNote('M1 entry blocked: CHOP market', '#b45309', 4000); } catch (_) {}
             } else {
@@ -4826,6 +4838,8 @@ trades.push({
                 bodyPercentage: bodyPercentage,
                 previousBody: previousBody,
                 reversalBody: bodySize,
+                upperWick: upperWick,
+                lowerWick: lowerWick,
                 reversalCandleT: Number(reversal.t)
               };
             }
