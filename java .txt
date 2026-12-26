@@ -4420,10 +4420,7 @@ function __CSPV13VirtualEngine(options) {
     function paPressureForPath(path) {
       const raw = __CSPV14MeasureTickFlow(path.map(function(q){return [q.t,q.p];}));
       if (!raw.sufficient) return {ready:false,buyerPct:null,sellerPct:null,upTicks:raw.upTicks||0,downTicks:raw.downTicks||0,tickCount:raw.tickCount||path.length};
-      const delta = Number(path[path.length-1].p)-Number(path[0].p);
-      const bodyBuyer = delta>0?75:(delta<0?25:50);
-      const buyer = Math.max(0,Math.min(100,Number(raw.buyerPct)*0.7+bodyBuyer*0.3));
-      return {ready:true,buyerPct:buyer,sellerPct:100-buyer,upTicks:raw.upTicks,downTicks:raw.downTicks,tickCount:raw.tickCount};
+      return {ready:true,buyerPct:Number(raw.buyerPct),sellerPct:Number(raw.sellerPct),upTicks:raw.upTicks,downTicks:raw.downTicks,tickCount:raw.tickCount};
     }
     function paTrackTick(tsMs, px) {
       const bucket=Math.floor(Number(tsMs)/PER)*PER;
@@ -4449,7 +4446,9 @@ function __CSPV13VirtualEngine(options) {
       if(bodyRatio<0.60||upper>body*0.25||lower>body*0.25)return {ok:false,reason:'বডি/উইক শক্তিশালী নয়'};
       const green=Number(c.c)>Number(c.o),red=Number(c.c)<Number(c.o);
       if(!green&&!red)return {ok:false,reason:'Doji'};
-      const pressure=green?Number(flow.buyerPct):Number(flow.sellerPct);
+      const bodyBuyer=green?50+50*bodyRatio:50-50*bodyRatio;
+      const buyerPct=Number(flow.buyerPct)*0.7+bodyBuyer*0.3;
+      const pressure=green?buyerPct:100-buyerPct;
       if(!Number.isFinite(pressure)||pressure<65)return {ok:false,reason:'চাপ ৬৫% এর কম'};
       return {ok:true,dir:green?'BUY':'SELL',pressure:pressure,bodyRatio:bodyRatio,range:range};
     }
@@ -5157,6 +5156,7 @@ trades.push({
           }).sort(function (x, y) { return x[0] - y[0]; });
           h.forEach(function (x) {
             const ts = Math.round(x[0] * 1000);
+            paTrackTick(ts, +x[1]);
             tradesTick(o.asset, ts, +x[1]);
             try { dataCollector.ingest({ symbol: o.asset, timestamp: ts, price: +x[1], source: 'history' }); } catch (_) {}
             buildTick(ts, +x[1], true);
