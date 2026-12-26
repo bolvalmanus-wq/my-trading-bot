@@ -180,8 +180,7 @@
     // ------------------------------------------
 
     // M1 live entries use only the two-closed-candle 60% body rule and loss cooldown.
-    // Retained only for legacy analytics observers; it is not consulted by the live M1 entry path.
-    const M1_CANDLE_ONLY = false;
+    // Native weighted strategy engine is the sole entry authority for every timeframe.
 
     const NF = 18;
     const MODES = [
@@ -1125,7 +1124,7 @@
       // v1.22: one deliberately late, fixed-time shadow probe per M1 candle.
       // Keep the first valid SMC direction for that candle; do not let later
       // learning/correction feedback change the lab direction or its entry time.
-      if (M1_CANDLE_ONLY || TF !== 1 || !ev || !ev.ready || !cur || !isFinite(price) || (ev.dir !== 'BUY' && ev.dir !== 'SELL') || !activeSym) return;
+      if (TF !== 1 || !ev || !ev.ready || !cur || !isFinite(price) || (ev.dir !== 'BUY' && ev.dir !== 'SELL') || !activeSym) return;
       try {
         if (m1TimingLabCandle !== cur.t) {
           m1TimingLabCandle = cur.t;
@@ -1929,7 +1928,9 @@ function __CSPV13VirtualEngine(options) {
       if (!a || n < CFG.GROUP_MIN_N) w = 1;
       else if (n >= 300) w = clamp(1 + (acc - 0.5) * 8, 0, 1.8);
       else w = clamp(1 + (acc - 0.5) * 6, 0.4, 1.6);
-      if (OV.gw && isFinite(OV.gw[name])) w = OV.gw[name];
+      const nativeWeights = { Trend: 1.6, RSI: 1.5, Wick: 0.2, Candle: 0.3, Momentum: 0.5 };
+      if (Object.prototype.hasOwnProperty.call(nativeWeights, name)) w = nativeWeights[name];
+      else if (OV.gw && isFinite(OV.gw[name])) w = OV.gw[name];
       return w;
     }
 
@@ -4138,11 +4139,6 @@ function __CSPV13VirtualEngine(options) {
       function beforeEntry(ev, left) {
         if (TF !== 1) return { ok: true, reason: 'Non-M1 legacy path' };
         // M1 is candle-only: SMC/ML is a journal observer and must never approve, reject, or redirect the primary signal.
-        if (M1_CANDLE_ONLY) {
-          const primaryDir = ev && (ev.dir === 'BUY' || ev.dir === 'SELL') ? ev.dir : 'NONE';
-          if (primaryDir === 'NONE') return { ok: false, reason: 'Primary M1 candle signal unavailable; SMC/ML gate bypassed' };
-          return { ok: true, reason: 'Primary M1 candle signal; SMC/ML observation only', decision: { direction: primaryDir, timingDirection: primaryDir, contextBias: 'CANDLE_ONLY', biasBonusApplied: 0, biasPenaltyApplied: 0, reasons: ['SMC/ML gate disabled for M1'] }, fingerprint: null, contextBias: 'CANDLE_ONLY', timingDirection: primaryDir };
-        }
         if (!lastFeatures || Date.now() - lastAnalysisAt > 1000) analyze();
         const f = lastFeatures || {}, d = lastDecision || evaluateStrategies(f);
         const scorePassed=configEngine.scorePass(Number(d.score||0),config);
@@ -4754,33 +4750,6 @@ trades.push({
       saveState();
     }
 
-    // Candle-only M1 direction: closed-candle sequence + candlestick patterns + current candle body.
-    // No RSI/EMA/BB/SMC/tick-flow vote is used while M1_CANDLE_ONLY is true.
-    function m1CandleOnlyDecision(ev) {
-      if (TF !== 1 || !ev || !ev.ready) return { ok:false, reason:'M1 candle data unavailable' };
-      const ci = ev.candleIntel1m || m1CandleAnalysis();
-      if (!ci || !ci.ready || !ci.seq3 || !ci.seq5 || !ci.seq10 || !ci.live)
-        return { ok:false, reason:'Candle history warming up' };
-      const bullN = Number(ci.patternCounts && ci.patternCounts.bullish) || 0;
-      const bearN = Number(ci.patternCounts && ci.patternCounts.bearish) || 0;
-      const patternBias = clamp((bullN - bearN) / 3, -1, 1);
-      const sequenceBias =
-        clamp(Number(ci.seq10.net || 0) / 10, -1, 1) * 0.38 +
-        clamp(Number(ci.seq5.net || 0) / 5, -1, 1) * 0.34 +
-        clamp(Number(ci.seq3.net || 0) / 3, -1, 1) * 0.18;
-      const liveDir = Number(ci.live.direction) || 0;
-      const liveBody = Number(ci.live.bodyPct) || 0;
-      const liveBias = liveBody >= 0.08 ? liveDir * Math.min(1, liveBody / 0.55) : 0;
-      const score = sequenceBias * 0.62 + patternBias * 0.18 + liveBias * 0.20;
-      if (Math.abs(score) < 0.24) return { ok:false, reason:'Candles mixed / no clear direction', score:score };
-      const dir = score > 0 ? 'BUY' : 'SELL';
-      return { ok:true, dir:dir, score:score, reason:'Candle-only: seq3/5/10 + candle patterns + live candle' };
-    }
-
-    // M1 early reversal: the latest closed candle must reverse the previous candle,
-    // have a larger body, and a body/range ratio of at least 60%.
-    // One entry only, in the first 2-3 seconds of the immediately following candle.
-
     // Best-effort Pocket Option duration selector: exact visible text only.
     // It never clicks BUY/SELL or uses a guessed CSS selector.
     let m3DurationSetInFlight = false;
@@ -4895,7 +4864,7 @@ trades.push({
       }
     }
 
-    // M1 direction switch. Set M1_CANDLE_ONLY=false to restore the previous SMC indicator path.
+    // M1 native weighted-strategy approval.
     function m1ConfirmEligible(ev, E) {
       if (!ev || !ev.ready || !ev.canTrade) return false;
       if (fixPending || (restUntil && Date.now() < restUntil) || feedGapGuard.block(srvNow())) return false;
