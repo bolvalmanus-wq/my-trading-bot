@@ -1,8 +1,8 @@
 // ==UserScript==
 // @name         CSP M1 Live Tick Follow + Real Bot Panels
 // @namespace local.signal.scanner.v18
-// @version      1.42.0
-// @description Native weighted strategy engine for M1/M3/M5; Tier 1+ and Score 3.2+ with trend alignment
+// @version      1.44.0
+// @description Pure Price Action + candle tick pressure for M1/M3
 // v1.18.0: AUTO-CLICK module added - on entry, auto-clicks the Pocket Option BUY/SELL buttons
 // in REVERSE of the bot direction (bot SELL -> site BUY, bot BUY -> site SELL), toggleable,
 // persisted, never touches the dollar amount (read-only).
@@ -4408,6 +4408,81 @@ function __CSPV13VirtualEngine(options) {
     // END CSP SMC INTEGRATION
     // ================================================================
 
+
+    // Pure Price Action + tick-pressure engine for M1/M3. Legacy indicators are
+    // retained only for old journals/diagnostics and never authorize entries.
+    let paTickBucket = 0, paTickPath = [], paClosedFlows = Object.create(null);
+    let paLastEntryCandle = 0, paLiveStats = { ready:false, buyerPct:null, sellerPct:null, upTicks:0, downTicks:0 };
+    function paReset() {
+      paTickBucket = 0; paTickPath = []; paClosedFlows = Object.create(null); paLastEntryCandle = 0;
+      paLiveStats = {ready:false,buyerPct:null,sellerPct:null,upTicks:0,downTicks:0};
+    }
+    function paPressureForPath(path) {
+      const raw = __CSPV14MeasureTickFlow(path.map(function(q){return [q.t,q.p];}));
+      if (!raw.sufficient) return {ready:false,buyerPct:null,sellerPct:null,upTicks:raw.upTicks||0,downTicks:raw.downTicks||0,tickCount:raw.tickCount||path.length};
+      const delta = Number(path[path.length-1].p)-Number(path[0].p);
+      const bodyBuyer = delta>0?75:(delta<0?25:50);
+      const buyer = Math.max(0,Math.min(100,Number(raw.buyerPct)*0.7+bodyBuyer*0.3));
+      return {ready:true,buyerPct:buyer,sellerPct:100-buyer,upTicks:raw.upTicks,downTicks:raw.downTicks,tickCount:raw.tickCount};
+    }
+    function paTrackTick(tsMs, px) {
+      const bucket=Math.floor(Number(tsMs)/PER)*PER;
+      if(!Number.isFinite(bucket)||!Number.isFinite(Number(px)))return;
+      if(paTickBucket&&bucket!==paTickBucket){
+        paClosedFlows[paTickBucket]=__CSPV14MeasureTickFlow(paTickPath.map(function(q){return [q.t,q.p];}));
+        const keys=Object.keys(paClosedFlows).map(Number).sort(function(a,b){return a-b;});
+        while(keys.length>12)delete paClosedFlows[keys.shift()];
+        paTickPath=[];
+      }
+      if(bucket!==paTickBucket)paTickBucket=bucket;
+      paTickPath.push({t:Number(tsMs),p:Number(px)});
+      if(paTickPath.length>12000)paTickPath.splice(0,paTickPath.length-12000);
+      paLiveStats=paPressureForPath(paTickPath);
+    }
+    function paCandleStrength(c, priorCandles, flow) {
+      if(!c||!flow||!flow.sufficient||!Number.isFinite(c.o)||!Number.isFinite(c.c))return {ok:false,reason:'টিক ডেটা অপর্যাপ্ত'};
+      const range=Number(c.h)-Number(c.l),body=Math.abs(Number(c.c)-Number(c.o));
+      if(!(range>0)||!(body>0))return {ok:false,reason:'ছোট/Doji ক্যান্ডেল'};
+      const bodyRatio=body/range,upper=Number(c.h)-Math.max(Number(c.o),Number(c.c)),lower=Math.min(Number(c.o),Number(c.c))-Number(c.l);
+      const avgRanges=priorCandles.length?priorCandles.reduce(function(a,x){return a+(Number(x.h)-Number(x.l));},0)/priorCandles.length:0;
+      if(priorCandles.length<5||!(avgRanges>0)||range<avgRanges*0.65)return {ok:false,reason:'ক্যান্ডেল ছোট'};
+      if(bodyRatio<0.60||upper>body*0.25||lower>body*0.25)return {ok:false,reason:'বডি/উইক শক্তিশালী নয়'};
+      const green=Number(c.c)>Number(c.o),red=Number(c.c)<Number(c.o);
+      if(!green&&!red)return {ok:false,reason:'Doji'};
+      const pressure=green?Number(flow.buyerPct):Number(flow.sellerPct);
+      if(!Number.isFinite(pressure)||pressure<65)return {ok:false,reason:'চাপ ৬৫% এর কম'};
+      return {ok:true,dir:green?'BUY':'SELL',pressure:pressure,bodyRatio:bodyRatio,range:range};
+    }
+    function paGetLiveStats() {
+      if(!cur||!Number.isFinite(price))return paLiveStats;
+      const path=paTickBucket===cur.t?paTickPath:[];
+      const measured=paPressureForPath(path);
+      if(!measured.ready)return measured;
+      const range=Math.max(0,Number(cur.h)-Number(cur.l)),bodyDir=price>cur.o?1:(price<cur.o?-1:0);
+      const bodyRatio=range>0?Math.min(1,Math.abs(price-cur.o)/range):0;
+      const bodyBuyer=bodyDir>0?50+50*bodyRatio:(bodyDir<0?50-50*bodyRatio:50);
+      const buyer=Math.max(0,Math.min(100,measured.buyerPct*0.7+bodyBuyer*0.3));
+      return {ready:true,buyerPct:buyer,sellerPct:100-buyer,upTicks:measured.upTicks,downTicks:measured.downTicks,tickCount:measured.tickCount};
+    }
+    function priceActionSecondTick() {
+      const now=srvNow(),left=Math.max(0,PER/1000-(now-(cur?cur.t:now))/1000);
+      const live=paGetLiveStats(),prior=candles.length?candles[candles.length-1]:null;
+      const flow=prior?paClosedFlows[prior.t]:null,base=candles.length>=6?candles.slice(-6,-1):[];
+      const strong=prior?paCandleStrength(prior,base,flow):{ok:false,reason:'৫টি পূর্ববর্তী ক্যান্ডেল দরকার'};
+      let dir='',why=strong.reason||'পর্যাপ্ত ক্যান্ডেল নেই';
+      if(cur&&prior&&strong.ok&&paLastEntryCandle!==cur.t&&!trades.length){
+        const greenNow=Number(price)>Number(cur.o),redNow=Number(price)<Number(cur.o);
+        if(strong.dir==='BUY'&&greenNow&&Number(price)>Number(prior.h)){dir='BUY';why='BUY: শক্তিশালী সবুজ + ৬৫% চাপ + High break';}
+        else if(strong.dir==='SELL'&&redNow&&Number(price)<Number(prior.l)){dir='SELL';why='SELL: শক্তিশালী লাল + ৬৫% চাপ + Low break';}
+        else why=strong.dir==='BUY'?'BUY অপেক্ষা: পরের সবুজ ক্যান্ডেলের High break দরকার':'SELL অপেক্ষা: পরের লাল ক্যান্ডেলের Low break দরকার';
+      }
+      watch={ready:!!cur,reason:why,parts:[],score:0,need:0,dir:dir,why:why,left:left,stable:0,flips:0,revRate:0,swing15:0,wild:false,aiTrust:0,aiP:0};
+      if(dir&&cur&&paLastEntryCandle!==cur.t&&!trades.length){
+        paLastEntryCandle=cur.t;
+        startTrade({dir:dir,tier:3,score:0,left:left,regime:'PRICE_ACTION',trend:dir==='BUY'?'U':'D',rsiV:50,squeeze:false,k2:'PA',k1:'PA',x:[],votes:[],candleIntel1m:null,atr:Math.max(0.00000001,Number(prior.h)-Number(prior.l)),gw:{},dext:0,revRate:0,swing15:0,pb:0,smcEntryReason:why,why:why,entryPressure:flow,entryAnalysis:strong});
+      }
+    }
+
     function buildTick(tsMs, p, seed) {
       const minute = Math.floor(tsMs / PER) * PER;
       if (cur && minute < cur.t) return;
@@ -4433,7 +4508,8 @@ function __CSPV13VirtualEngine(options) {
     function rebuildFromTicks() {
       try {
         if (!activeSym || !tkT.length) return;
-        for (let i = 0; i < tkT.length; i++) buildTick(tkT[i], tkP[i], true);
+        paReset();
+        for (let i = 0; i < tkT.length; i++) { paTrackTick(tkT[i], tkP[i]); buildTick(tkT[i], tkP[i], true); }
         const n = tkT.length;
         const from = Math.max(0, n - 1200);
         rt = [];
@@ -4448,6 +4524,7 @@ function __CSPV13VirtualEngine(options) {
       cur = null;
       price = null;
       rt = [];
+      paReset();
       m1First40Ticks = [];
       m1First40Candle = 0;
       m1PatternPending = null;
@@ -4499,6 +4576,7 @@ function __CSPV13VirtualEngine(options) {
       candles = [];
       cur = null;
       rt = [];
+      paReset();
       m1First40Ticks = [];
       m1First40Candle = 0;
       m1PatternPending = null;
@@ -4748,7 +4826,7 @@ trades.push({
       alertEnter(ev.dir, ev.tier, ev.left, rb);
       // Live order execution is opt-in via the Auto-Click panel. M1 always
       // sends the exact tick-follow direction; reverse mode is never applied.
-      if (TF === 1) { try { acTryAutoClick(log.tradeId || String(log.ts), ev.dir); } catch (clickErr) { acSetStatus('M1 order click failed: ' + String(clickErr && clickErr.message || clickErr), '#ef4444'); } }
+      if (TF === 1 || TF === 3) { try { acTryAutoClick(log.tradeId || String(log.ts), ev.dir); } catch (clickErr) { acSetStatus('M1/M3 order click failed: ' + String(clickErr && clickErr.message || clickErr), '#ef4444'); } }
       saveState();
     }
 
@@ -5046,8 +5124,9 @@ trades.push({
       priceTs = tsMs;
       // Independent event stream: the legacy scanner candle pipeline remains unchanged.
       try { dataCollector.ingest({ symbol: sym, timestamp: tsMs, price: p, source: 'websocket' }); } catch (collectorError) { fail('data-collector', collectorError); }
+      paTrackTick(tsMs, p);
       buildTick(tsMs, p, false);
-      // M1/M3 use the native weighted strategy engine below.
+      // M1/M3 use the pure Price Action + tick-pressure engine below.
       rt.push({ t: tsMs, p: p });
       if (rt.length > 1200) rt.shift();
       if (TF === 1 && cur) {
@@ -5856,6 +5935,7 @@ trades.push({
     // ---------- per-second work ----------
     function secondTick() {
       lastEvalAt = Date.now();
+      if (TF === 1 || TF === 3) { priceActionSecondTick(); return; }
       if (cur && leanCandle !== cur.t) { leanHist = []; leanCandle = cur.t; }
       if (arm && (!cur || arm.t !== cur.t)) arm = null;
       let ev;
@@ -5985,6 +6065,7 @@ trades.push({
       L.push('\u09ac\u09be\u099c\u09be\u09b0: ' + sym + ' (' + (type === 'live' ? 'LIVE' : 'OTC') + ') - ' + (watch.regime ? REG[watch.regime] : '...') + ' | Mode ' + MD.name + ' | \u0995\u09cd\u09af\u09be\u09a8\u09cd\u09a1\u09c7\u09b2 ' + TF + ' \u09ae\u09bf\u09a8\u09bf\u099f');
       L.push(type === 'live' ? '\u09b8\u09c7\u09b6\u09a8: ' + sessionText() : 'OTC \u09ac\u09be\u099c\u09be\u09b0: \u09e8\u09ea \u0998\u09a3\u09cd\u099f\u09be \u099a\u09be\u09b2\u09c1');
       L.push('\u098f\u0996\u09a8: ' + (watch.ready ? (watch.dir || 'no lean') + ' ' + Math.abs(watch.score || 0).toFixed(1) + '/' + watch.need.toFixed(1) + ' - ' + watch.why : watch.reason));
+      if (TF === 1 || TF === 3) { const ps=paGetLiveStats(); L.push('Buyer: ' + (ps.ready ? Math.round(ps.buyerPct) + '%' : '--') + ' | Seller: ' + (ps.ready ? Math.round(ps.sellerPct) + '%' : '--') + ' | Up-ticks: ' + (ps.upTicks || 0) + ' | Down-ticks: ' + (ps.downTicks || 0)); }
       if (TF === 1) L.push('SMC Debug: ' + __CSPV14DebugLine(safeSMCState(), Date.now()));
       if (TF === 1) L.push('Legacy score (\u09aa\u09c1\u09b0\u09cb\u09a8\u09cb \u09b8\u09cd\u0995\u09cd\u09af\u09be\u09a8\u09be\u09b0; M1 SMC gate \u09a8\u09df): ' + Math.abs(watch.score || 0).toFixed(2) + '/' + Number(watch.need || 0).toFixed(2));
       if (watch.ready) L.push('\u09b8\u09cd\u09a5\u09bf\u09b0\u09a4\u09be: ' + (watch.stable || 0) + 's / ' + Math.round(E.stableSec * TF) + 's, \u0989\u09b2\u09cd\u099f\u09c7\u099b\u09c7 ' + (watch.flips || 0) + 'x | \u099d\u09be\u0981\u0995\u09c1\u09a8\u09bf rev ' + (watch.revRate || 0).toFixed(2) + '/' + E.chopRev.toFixed(2) + ' | swing ' + (watch.swing15 || 0).toFixed(1) + '/' + E.chopSwing.toFixed(1));
