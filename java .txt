@@ -4789,7 +4789,7 @@ trades.push({
       let n = el;
       for (let i = 0; n && i < 5; i++, n = n.parentElement) {
         const tx = String(n.innerText || n.textContent || '').trim();
-        if (/(^|\\b)(buy|sell|call|put)(\\b|$)/i.test(tx)) return true;
+        if (/(^|\b)(buy|sell|call|put)(\b|$)/i.test(tx)) return true;
       }
       return false;
     }
@@ -4800,9 +4800,9 @@ trades.push({
         for (let i = 0; i < nodes.length && i < 8000; i++) {
           const el = nodes[i];
           if (!m3SafeVisible(el) || m3IsTradeAction(el)) continue;
-          const tx = String(el.textContent || '').replace(/\\s+/g, ' ').trim();
+          const tx = String(el.textContent || '').replace(/\s+/g, ' ').trim();
           if (!tx || tx.length > 24) continue;
-          if (!(pattern.test(tx) || (allowTimeLabel && /^00:\\d{2}:\\d{2}$/.test(tx)))) continue;
+          if (!(pattern.test(tx) || (allowTimeLabel && /^00:\d{2}:\d{2}$/.test(tx)))) continue;
           let target = el, clickable = false;
           for (let j = 0; j < 4 && target; j++, target = target.parentElement) {
             if (!target) break;
@@ -4816,7 +4816,7 @@ trades.push({
             }
           }
           if (!clickable || !target || !m3SafeVisible(target) || m3IsTradeAction(target)) continue;
-          const targetText = String(target.textContent || '').replace(/\\s+/g, ' ').trim();
+          const targetText = String(target.textContent || '').replace(/\s+/g, ' ').trim();
           if (!targetText || targetText.length > 60) continue;
           const score = targetText.length + (String(target.tagName).toLowerCase() === 'button' ? 0 : 2);
           if (score < bestScore) { best = target; bestScore = score; }
@@ -4839,7 +4839,7 @@ trades.push({
       };
       const tryOpen = function () {
         attempts++;
-        const opened = m3ClickExactText(/^00:\\d{2}:\\d{2}$/, true);
+        const opened = m3ClickExactText(/^00:\d{2}:\d{2}$/, true);
         if (!opened) {
           if (attempts < 4) { setTimeout(tryOpen, 350); return; }
           finish(false); return;
@@ -4857,7 +4857,7 @@ trades.push({
               for (let i = 0; i < all.length && i < 8000; i++) {
                 const el = all[i];
                 if (!m3SafeVisible(el) || m3IsTradeAction(el)) continue;
-                if (String(el.textContent || '').replace(/\\s+/g, ' ').trim() === '00:03:00') {
+                if (String(el.textContent || '').replace(/\s+/g, ' ').trim() === '00:03:00') {
                   verified = true; break;
                 }
               }
