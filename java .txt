@@ -1,8 +1,8 @@
 // ==UserScript==
 // @name         CSP M1 Live Tick Follow + Real Bot Panels
 // @namespace local.signal.scanner.v18
-// @version      1.40.0
-// @description M1 early reversal entry: opposite-color stronger candle, 60% body, 25% directional wick filters, no late entries, CHOP blocked
+// @version      1.41.0
+// @description M1 early reversal entry: opposite-color stronger candle, 60% body, 25% directional wick filters, 2.5x exhaustion-candle filter, no late entries, CHOP blocked
 // v1.18.0: AUTO-CLICK module added - on entry, auto-clicks the Pocket Option BUY/SELL buttons
 // in REVERSE of the bot direction (bot SELL -> site BUY, bot BUY -> site SELL), toggleable,
 // persisted, never touches the dollar amount (read-only).
@@ -4820,6 +4820,18 @@ trades.push({
             const lowerWick = Math.max(0, Math.min(reversalOpen, reversalClose) - reversalLow);
             const upperWickLimit = bodySize * 0.25;
             const lowerWickLimit = bodySize * 0.25;
+            // Exhaustion filter: compare the signal candle's full range with the
+            // average full range of the five candles immediately before it.
+            const priorFive = candles.slice(-7, -2);
+            const priorFiveRanges = priorFive.map(function (c) {
+              return Number(c.h) - Number(c.l);
+            }).filter(function (range) {
+              return Number.isFinite(range) && range > 0;
+            });
+            const priorFiveAverageRange = priorFiveRanges.length === 5 ?
+              priorFiveRanges.reduce(function (sum, range) { return sum + range; }, 0) / 5 : 0;
+            const isExhaustionCandle = priorFiveAverageRange > 0 &&
+              totalRange >= priorFiveAverageRange * 2.5;
 
             if (bodySize <= previousBody) {
               try { topNote('Blocked: Reversal body is not larger than previous candle', '#b45309', 4000); } catch (_) {}
@@ -4829,6 +4841,8 @@ trades.push({
               try { topNote('BUY blocked: Upper Wick ' + (upperWick / bodySize * 100).toFixed(1) + '% (Max 25%)', '#b45309', 4500); } catch (_) {}
             } else if (reversalColor === 'RED' && lowerWick > lowerWickLimit) {
               try { topNote('SELL blocked: Lower Wick ' + (lowerWick / bodySize * 100).toFixed(1) + '% (Max 25%)', '#b45309', 4500); } catch (_) {}
+            } else if (isExhaustionCandle) {
+              try { topNote('M1 entry blocked: Exhaustion candle (' + (totalRange / priorFiveAverageRange).toFixed(2) + 'x avg range)', '#b45309', 4500); } catch (_) {}
             } else if (m1DashboardIsChop()) {
               try { topNote('M1 entry blocked: CHOP market', '#b45309', 4000); } catch (_) {}
             } else {
