@@ -4411,6 +4411,23 @@ function __CSPV13VirtualEngine(options) {
 
     // Pure Price Action + tick-pressure engine for M1/M3. Legacy indicators are
     // retained only for old journals/diagnostics and never authorize entries.
+    let warmupCompleted = 0;
+    let warmupStartBucket = Math.floor(srvNow() / PER) * PER;
+    function warmupReset() {
+      warmupCompleted = 0;
+      warmupStartBucket = Math.floor(srvNow() / PER) * PER;
+    }
+    function refreshCandleMemory() {
+      // Volatile runtime only: deliberately do not touch stats, reports, trades, settings or storage.
+      candles = []; cur = null; price = null; priceTime = 0; priceTs = 0;
+      rt = []; paReset(); m1First40Ticks = []; m1First40Candle = 0;
+      m1PatternPending = null; m1PatternHandledCandle = 0;
+      tkT = []; tkP = []; curSnaps = []; snapCandle = 0; lastSnapEs = -1;
+      arm = null; leanHist = []; leanCandle = 0; readySince = 0;
+      try { dataCollector.reset(); } catch (_) {}
+      warmupReset();
+      watch = {ready:false,reason:'Warm-up 1/3',parts:[],score:0,need:0,dir:'',why:'Warm-up 1/3'};
+    }
     let paTickBucket = 0, paTickPath = [], paClosedFlows = Object.create(null);
     let paLastEntryCandle = 0, paLiveStats = { ready:false, buyerPct:null, sellerPct:null, upTicks:0, downTicks:0 };
     function paReset() {
@@ -4464,6 +4481,11 @@ function __CSPV13VirtualEngine(options) {
       return {ready:true,buyerPct:buyer,sellerPct:100-buyer,upTicks:measured.upTicks,downTicks:measured.downTicks,tickCount:measured.tickCount};
     }
     function priceActionSecondTick() {
+      if (warmupCompleted < 3) {
+        const step = Math.min(3, warmupCompleted + 1);
+        watch = {ready:false,reason:'Warm-up ' + step + '/3',parts:[],score:0,need:0,dir:'',why:'Warm-up ' + step + '/3'};
+        return;
+      }
       const now=srvNow(),left=Math.max(0,PER/1000-(now-(cur?cur.t:now))/1000);
       const live=paGetLiveStats(),prior=candles.length?candles[candles.length-1]:null;
       const flow=prior?paClosedFlows[prior.t]:null,base=candles.length>=6?candles.slice(-6,-1):[];
@@ -4485,7 +4507,10 @@ function __CSPV13VirtualEngine(options) {
     function buildTick(tsMs, p, seed) {
       const minute = Math.floor(tsMs / PER) * PER;
       if (cur && minute < cur.t) return;
-      if (cur && cur.t !== minute) { pushClosed(cur); cur = null; }
+      if (cur && cur.t !== minute) {
+        if (!seed && !cur.seed && (TF === 1 || TF === 3) && cur.t > warmupStartBucket) warmupCompleted = Math.min(3, warmupCompleted + 1);
+        pushClosed(cur); cur = null;
+      }
       if (!cur) {
         cur = { t: minute, o: p, h: p, l: p, c: p, n: 1, seed: !!seed };
       } else {
@@ -4518,6 +4543,7 @@ function __CSPV13VirtualEngine(options) {
 
     function switchActive(sym) {
       activeSym = sym;
+      warmupReset();
       try { dataCollector.reset(); } catch (_) {}
       candles = [];
       cur = null;
@@ -4544,6 +4570,7 @@ function __CSPV13VirtualEngine(options) {
       saveStats(); saveLogs(); saveModel(); saveState();
       TF = n;
       PER = TF * 60000;
+      warmupReset();
       if (TF === 1) {
         m1NextPending = sGet(M1X.PENDING) || [];
         m1NextSamples = m1LoadSampleChunks();
@@ -5422,7 +5449,7 @@ trades.push({
     const AC_SIZES = [0.85, 1.0, 1.2, 1.4];
     const AC_SIZE_LABELS = ['S', 'M', 'L', 'XL'];
     let acOn = flag(AC_KEYS.ON, false);
-    let acReverse = false;
+    let acReverse = !!sGet(AC_KEYS.REV);
     let acBuySelCustom = (typeof sGet(AC_KEYS.BUY) === 'string') ? sGet(AC_KEYS.BUY) : '';
     let acSellSelCustom = (typeof sGet(AC_KEYS.SELL) === 'string') ? sGet(AC_KEYS.SELL) : '';
     let acLastId = null;
@@ -5652,7 +5679,7 @@ trades.push({
       if (id === acLastId || acDoneIds.indexOf(id) >= 0) return false;
       const now = Date.now();
       if (now - acLastClickAt < AC_COOLDOWN_MS) { acSetStatus('cooldown - click skipped (' + (dir) + ')', '#f59e0b'); return false; }
-      const target = dir; // Price Action signals always execute in the same direction.
+      const target = acReverse ? (dir === 'BUY' ? 'SELL' : 'BUY') : dir;
       const found = acFindButton(target);
       if (!found || !found.el) {
         acSetStatus(target + ' button not found on page', '#ef4444');
@@ -5706,7 +5733,7 @@ trades.push({
         const sizeBtn = acPanelEl.querySelector('#csp-ac-size');
         const colBtn = acPanelEl.querySelector('#csp-ac-col');
         if (onBtn) { onBtn.textContent = 'AUTO-CLICK: ' + (acOn ? 'ON' : 'OFF'); onBtn.disabled=false; onBtn.style.background=acOn?'#b91c1c':'#475569'; }
-        if (revBtn) { revBtn.textContent = 'DIRECTION: DIRECT'; revBtn.disabled=true; revBtn.style.background='#6b7280'; }
+        if (revBtn) { revBtn.textContent = 'REVERSE: ' + (acReverse ? 'ON' : 'OFF'); revBtn.disabled=false; revBtn.style.background=acReverse?'#7c3aed':'#475569'; }
         if (sizeBtn) sizeBtn.textContent = 'A:' + (AC_SIZE_LABELS[acSizeIdx] || 'M');
         if (colBtn) colBtn.textContent = acCollapsed ? '\u25b4' : '\u25be';
         if (acBodyEl) acBodyEl.style.display = acCollapsed ? 'none' : 'block';
@@ -5772,7 +5799,7 @@ trades.push({
       const revBtn = document.createElement('button');
       revBtn.id = 'csp-ac-rev';
       revBtn.style.cssText = 'width:100%;margin:2px 0 4px;padding:7px 4px;border:0;border-radius:7px;color:#fff;font:bold 11px sans-serif;cursor:pointer;background:#6b7280;';
-      revBtn.addEventListener('click', function () { acReverse = false; acPersist(); acRefreshBtns(); acSetStatus('Price Action direct direction only', '#16a34a'); });
+      revBtn.addEventListener('click', function () { acReverse = !acReverse; acPersist(); acRefreshBtns(); acSetStatus(acReverse ? 'REVERSE ON: BUY/SELL swapped' : 'REVERSE OFF: direct direction', acReverse ? '#a78bfa' : '#16a34a'); });
       const cfgBtn = document.createElement('button');
       cfgBtn.textContent = 'selectors';
       cfgBtn.style.cssText = 'width:52%;margin:0;padding:4px;border:0;border-radius:6px;color:#d1d5db;background:#1f2937;font:10px sans-serif;cursor:pointer;';
@@ -6234,17 +6261,6 @@ trades.push({
       toggle.textContent = '[-]';
       toggle.style.cssText = 'padding:8px;cursor:pointer;color:#94a3b8;';
       title.appendChild(handleEl);
-      const appLaunchBtn=document.createElement('button');
-      appLaunchBtn.textContent='APP';
-      appLaunchBtn.title='Open another app/site; use Android split screen to view alongside the bot';
-      appLaunchBtn.style.cssText='margin-right:5px;padding:5px 8px;background:#1e3a8a;color:#fff;border:1px solid #475569;border-radius:5px;font-size:10px;';
-      appLaunchBtn.addEventListener('click',function(){
-        const raw=window.prompt('অন্য অ্যাপ/সাইটের URL লিখুন (যেমন https://m.youtube.com বা https://m.facebook.com):','https://m.youtube.com');
-        if(!raw)return;
-        let url;try{url=new URL(raw);if(url.protocol!=='https:'&&url.protocol!=='http:')throw new Error('URL');}catch(e){topNote('সঠিক http/https URL দিন','#92400e',2500);return;}
-        window.open(url.href,'_blank');
-      });
-      title.appendChild(appLaunchBtn);
       title.appendChild(toggle);
 
       let drag = null;
@@ -6332,6 +6348,7 @@ trades.push({
       const rowA = mkDiv('display:flex;gap:4px;margin-top:4px;');
       btn(rowA, 'info', 'Info', function () { setView('info'); });
       btn(rowA, 'report', 'Report', function () { setView('report'); });
+      btn(rowA, 'refresh', 'Refresh', function () { refreshCandleMemory(); topNote('Candle memory reset — Warm-up 1/3 শুরু হয়েছে', '#2563eb', 3000); });
 
       const rowB = mkDiv('display:flex;gap:4px;margin-top:4px;');
       btn(rowB, 'sound', 'Sound: ON', function () {
@@ -6402,7 +6419,7 @@ trades.push({
       virtualButton('Payout: '+safeSMCState().config.payoutPct+'%',function(){ const c=safeSMCState().config; const next=Number(c.payoutPct)>=95?50:Number(c.payoutPct)+5; const r=CSP_SMC.updateSettings({payoutPct:next}); if(r.ok){virtualState.payoutPct=next;virtualSettingsEl.children[1].textContent='Payout: '+next+'%';} else runtimeLog('warn','Payout config update rejected',r.reason); });
       virtualButton('\u09b0\u09bf\u09b8\u09c7\u099f',function(){ if(window.confirm('Virtual Trade-\u098f\u09b0 \u09b8\u09ac \u09aa\u09b0\u09bf\u09b8\u0982\u0996\u09cd\u09af\u09be\u09a8 \u0993 \u099a\u09b2\u09ae\u09be\u09a8 \u099f\u09cd\u09b0\u09c7\u09a1 \u09b0\u09bf\u09b8\u09c7\u099f \u0995\u09b0\u09ac\u09c7\u09a8?')) virtualReset(); });
       virtualButton('JSON \u098f\u0995\u09cd\u09b8\u09aa\u09cb\u09b0\u09cd\u099f',function(){ copyText(virtualExport()); });
-      multiBotPanelEl.style.cssText='font-size:11px;color:#e2e8f0;margin-top:5px;padding:5px;background:#101b2c;border:1px solid #2563eb;border-radius:7px;line-height:1.25;max-width:100%;';
+      multiBotPanelEl.style.cssText='font-size:11px;color:#e2e8f0;margin-top:5px;padding:5px;background:#101b2c;border:1px solid #2563eb;border-radius:7px;line-height:1.25;max-width:100%;display:none;';
       const multiBotTitle=document.createElement('div');
       multiBotTitle.textContent='CONNECTED REAL BOTS (MAX 20)';
       multiBotTitle.style.cssText='font-weight:800;color:#93c5fd;margin-bottom:4px;';
@@ -6938,6 +6955,11 @@ trades.push({
         bannerBg = lc.res === 'WIN' ? '#15803d' : (lc.res === 'DRAW' ? '#475569' : '#b91c1c');
       }
       if (TF === 1 && !tr) label = __CSPV14SMCLabel(safeSMCState());
+      if ((TF === 1 || TF === 3) && !tr && warmupCompleted < 3) {
+        label = 'Warm-up ' + Math.min(3, warmupCompleted + 1) + '/3';
+        why = 'প্রথম ৩টি সম্পূর্ণ ক্যান্ডেল পর্যবেক্ষণ করা হচ্ছে — এন্ট্রি বন্ধ';
+        bg = '#1e293b'; fg = '#facc15';
+      }
       sigEl.textContent = label;
       sigEl.style.fontSize = label.length > 16 ? '17px' : '26px';
       sigEl.style.background = bg;
