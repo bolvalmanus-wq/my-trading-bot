@@ -4460,7 +4460,11 @@ function __CSPV13VirtualEngine(options) {
       const bodyRatio=body/range,upper=Number(c.h)-Math.max(Number(c.o),Number(c.c)),lower=Math.min(Number(c.o),Number(c.c))-Number(c.l);
       const avgRanges=priorCandles.length?priorCandles.reduce(function(a,x){return a+(Number(x.h)-Number(x.l));},0)/priorCandles.length:0;
       if(priorCandles.length<5||!(avgRanges>0)||range<avgRanges*0.65)return {ok:false,reason:'ক্যান্ডেল ছোট'};
-      if(bodyRatio<0.60||upper>body*0.25||lower>body*0.25)return {ok:false,reason:'বডি/উইক শক্তিশালী নয়'};
+      if (TF === 3) {
+        if (bodyRatio < 0.50 || upper / range > 0.40 || lower / range > 0.40) return {ok:false,reason:'M3 বডি/উইক শর্ত পূরণ হয়নি'};
+      } else {
+        if(bodyRatio<0.60||upper>body*0.25||lower>body*0.25)return {ok:false,reason:'বডি/উইক শক্তিশালী নয়'};
+      }
       const green=Number(c.c)>Number(c.o),red=Number(c.c)<Number(c.o);
       if(!green&&!red)return {ok:false,reason:'Doji'};
       const bodyBuyer=green?50+50*bodyRatio:50-50*bodyRatio;
@@ -4493,9 +4497,15 @@ function __CSPV13VirtualEngine(options) {
       let dir='',why=strong.reason||'পর্যাপ্ত ক্যান্ডেল নেই';
       if(cur&&prior&&strong.ok&&paLastEntryCandle!==cur.t&&!trades.length){
         const greenNow=Number(price)>Number(cur.o),redNow=Number(price)<Number(cur.o);
-        if(strong.dir==='BUY'&&greenNow&&Number(price)>Number(prior.h)){dir='BUY';why='BUY: শক্তিশালী সবুজ + ৬৫% চাপ + High break';}
-        else if(strong.dir==='SELL'&&redNow&&Number(price)<Number(prior.l)){dir='SELL';why='SELL: শক্তিশালী লাল + ৬৫% চাপ + Low break';}
-        else why=strong.dir==='BUY'?'BUY অপেক্ষা: পরের সবুজ ক্যান্ডেলের High break দরকার':'SELL অপেক্ষা: পরের লাল ক্যান্ডেলের Low break দরকার';
+        if (TF === 3) {
+          if (strong.dir === 'BUY' && greenNow) { dir='BUY'; why='M3 BUY: শক্তিশালী সবুজ ট্রেন্ড ক্যান্ডেল + ৬৫% চাপ'; }
+          else if (strong.dir === 'SELL' && redNow) { dir='SELL'; why='M3 SELL: শক্তিশালী লাল ট্রেন্ড ক্যান্ডেল + ৬৫% চাপ'; }
+          else why=strong.dir==='BUY'?'M3 BUY অপেক্ষা: পরের ক্যান্ডেল সবুজ হওয়া দরকার':'M3 SELL অপেক্ষা: পরের ক্যান্ডেল লাল হওয়া দরকার';
+        } else {
+          if(strong.dir==='BUY'&&greenNow&&Number(price)>Number(prior.h)){dir='BUY';why='BUY: শক্তিশালী সবুজ + ৬৫% চাপ + High break';}
+          else if(strong.dir==='SELL'&&redNow&&Number(price)<Number(prior.l)){dir='SELL';why='SELL: শক্তিশালী লাল + ৬৫% চাপ + Low break';}
+          else why=strong.dir==='BUY'?'BUY অপেক্ষা: পরের সবুজ ক্যান্ডেলের High break দরকার':'SELL অপেক্ষা: পরের লাল ক্যান্ডেলের Low break দরকার';
+        }
       }
       watch={ready:!!cur,reason:why,parts:[],score:0,need:0,dir:dir,why:why,left:left,stable:0,flips:0,revRate:0,swing15:0,wild:false,aiTrust:0,aiP:0};
       if(dir&&cur&&paLastEntryCandle!==cur.t&&!trades.length){
