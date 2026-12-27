@@ -4430,6 +4430,9 @@ function __CSPV13VirtualEngine(options) {
     }
     let paTickBucket = 0, paTickPath = [], paClosedFlows = Object.create(null);
     let paLastEntryCandle = 0, paLiveStats = { ready:false, buyerPct:null, sellerPct:null, upTicks:0, downTicks:0 };
+    // PA safety guards: skip the candle after a 2x-range exhaustion candle;
+    // after settlement, require two fresh candle buckets before another same-side entry.
+    let paExhaustionNotedCandle = 0, paLastExitDir = '', paLastExitSym = '', paLastExitTf = 0, paSameDirBlockedUntil = 0;
     function paReset() {
       paTickBucket = 0; paTickPath = []; paClosedFlows = Object.create(null); paLastEntryCandle = 0;
       paLiveStats = {ready:false,buyerPct:null,sellerPct:null,upTicks:0,downTicks:0};
@@ -4493,9 +4496,16 @@ function __CSPV13VirtualEngine(options) {
       const now=srvNow(),left=Math.max(0,PER/1000-(now-(cur?cur.t:now))/1000);
       const live=paGetLiveStats(),prior=candles.length?candles[candles.length-1]:null;
       const flow=prior?paClosedFlows[prior.t]:null,base=candles.length>=6?candles.slice(-6,-1):[];
+      const priorRange=prior?Number(prior.h)-Number(prior.l):0;
+      const avgBaseRange=base.length===5?base.reduce(function(a,x){return a+(Number(x.h)-Number(x.l));},0)/5:0;
+      const exhaustion=!!(prior&&base.length===5&&avgBaseRange>0&&priorRange>=avgBaseRange*2);
       const strong=prior?paCandleStrength(prior,base,flow):{ok:false,reason:'৫টি পূর্ববর্তী ক্যান্ডেল দরকার'};
-      let dir='',why=strong.reason||'পর্যাপ্ত ক্যান্ডেল নেই';
-      if(cur&&prior&&strong.ok&&paLastEntryCandle!==cur.t&&!trades.length){
+      let dir='',why=exhaustion?'Blocked: Exhaustion candle':(strong.reason||'পর্যাপ্ত ক্যান্ডেল নেই');
+      if(exhaustion&&cur&&paExhaustionNotedCandle!==cur.t){
+        paExhaustionNotedCandle=cur.t;
+        try { topNote('Blocked: Exhaustion candle', '#b45309', 3500); } catch (_) {}
+      }
+      if(cur&&prior&&!exhaustion&&strong.ok&&paLastEntryCandle!==cur.t&&!trades.length){
         const greenNow=Number(price)>Number(cur.o),redNow=Number(price)<Number(cur.o);
         if (TF === 3) {
           if (strong.dir === 'BUY' && greenNow) { dir='BUY'; why='M3 BUY: শক্তিশালী সবুজ ট্রেন্ড ক্যান্ডেল + ৬৫% চাপ'; }
@@ -4505,6 +4515,10 @@ function __CSPV13VirtualEngine(options) {
           if(strong.dir==='BUY'&&greenNow&&Number(price)>Number(prior.h)){dir='BUY';why='BUY: শক্তিশালী সবুজ + ৬৫% চাপ + High break';}
           else if(strong.dir==='SELL'&&redNow&&Number(price)<Number(prior.l)){dir='SELL';why='SELL: শক্তিশালী লাল + ৬৫% চাপ + Low break';}
           else why=strong.dir==='BUY'?'BUY অপেক্ষা: পরের সবুজ ক্যান্ডেলের High break দরকার':'SELL অপেক্ষা: পরের লাল ক্যান্ডেলের Low break দরকার';
+        }
+        if(dir&&paLastExitSym===activeSym&&paLastExitTf===TF&&dir===paLastExitDir&&cur.t<paSameDirBlockedUntil){
+          why='Blocked: wait 2 candles after previous '+paLastExitDir+' entry';
+          dir='';
         }
       }
       watch={ready:!!cur,reason:why,parts:[],score:0,need:0,dir:dir,why:why,left:left,stable:0,flips:0,revRate:0,swing15:0,wild:false,aiTrust:0,aiP:0};
@@ -4683,6 +4697,12 @@ function __CSPV13VirtualEngine(options) {
         result = win ? 'WIN' : 'LOSS';
       }
       win = result === 'WIN';
+      if (TF === 1 || TF === 3) {
+        paLastExitDir = tr.dir;
+        paLastExitSym = tr.sym;
+        paLastExitTf = TF;
+        paSameDirBlockedUntil = Math.floor(Number(tr.endTs) / PER) * PER + 2 * PER;
+      }
       const atrU = tr.atr > 0 ? tr.atr : 1;
       const mfeA = tr.mfe / atrU;
       const e = tr.log;
