@@ -4811,8 +4811,32 @@ function __CSPV13VirtualEngine(options) {
       trades = trades.filter(function (x) { return !x.done; });
     }
 
-    function startTrade(ev) {
-      if (TF === 3) { try { m3EnsurePocketDuration(); } catch (_) {} }
+    let m3EntryPending = false;
+    function startTrade(ev, m3DurationReady) {
+      // M3 execution waits for a verified three-minute platform expiry.
+      if (TF === 3 && !m3DurationReady) {
+        if (m3EntryPending) return false;
+        m3EntryPending = true;
+        const signalPriceTs = priceTs;
+        m3EnsurePocketDuration().then(function (ok) {
+          m3EntryPending = false;
+          if (!ok) {
+            try { topNote('M3 entry blocked: 3-minute expiry was not verified. Select 00:03:00 and try again.', '#b45309', 6000); } catch (_) {}
+            try { acSetStatus('M3 order blocked: 3-minute duration not verified', '#ef4444'); } catch (_) {}
+            return;
+          }
+          if (TF !== 3 || Math.abs(Number(priceTs) - Number(signalPriceTs)) > 1500) {
+            try { topNote('M3 entry skipped: signal expired while setting 3-minute duration.', '#b45309', 4500); } catch (_) {}
+            return;
+          }
+          startTrade(ev, true);
+        }).catch(function () {
+          m3EntryPending = false;
+          try { topNote('M3 entry blocked: could not verify 3-minute duration.', '#b45309', 6000); } catch (_) {}
+          try { acSetStatus('M3 order blocked: duration setup failed', '#ef4444'); } catch (_) {}
+        });
+        return false;
+      }
       if (TF === 1 || TF === 3) {
         const simpleGate = m1SimpleEntryFilter();
         if (!simpleGate.ok) {
@@ -4889,6 +4913,7 @@ trades.push({
     // Best-effort Pocket Option duration selector: exact visible text only.
     // It never clicks BUY/SELL or uses a guessed CSS selector.
     let m3DurationSetInFlight = false;
+    let m3DurationPromise = null;
     function m3SafeVisible(el) {
       try {
         const r = el.getBoundingClientRect(), st = window.getComputedStyle(el);
@@ -4944,47 +4969,53 @@ trades.push({
       } catch (_) { return false; }
     }
     function m3EnsurePocketDuration() {
-      if (TF !== 3 || m3DurationSetInFlight) return false;
+      if (TF !== 3) return Promise.resolve(false);
+      if (m3DurationSetInFlight && m3DurationPromise) return m3DurationPromise;
       m3DurationSetInFlight = true;
-      let attempts = 0;
-      const finish = function (ok) {
-        m3DurationSetInFlight = false;
-        try {
-          if (ok) topNote('Pocket Option duration verified: 00:03:00', '#16a34a', 3500);
-          else topNote('Could not auto-set 3-minute duration. Select 00:03:00 manually; M3 signals remain enabled.', '#b45309', 5500);
-        } catch (_) {}
-      };
-      const tryOpen = function () {
-        attempts++;
-        const opened = m3ClickExactText(/^00:\d{2}:\d{2}$/, true);
-        if (!opened) {
-          if (attempts < 4) { setTimeout(tryOpen, 350); return; }
-          finish(false); return;
-        }
-        setTimeout(function () {
-          const selected = m3ClickExactText(/^(M3|00:03:00)$/i, false);
-          if (!selected) {
-            if (attempts < 4) { setTimeout(tryOpen, 450); return; }
+      m3DurationPromise = new Promise(function (resolve) {
+        let attempts = 0, settled = false;
+        const finish = function (ok) {
+          if (settled) return;
+          settled = true;
+          m3DurationSetInFlight = false;
+          m3DurationPromise = null;
+          try {
+            if (ok) topNote('Pocket Option duration verified: 00:03:00', '#16a34a', 3500);
+            else topNote('Could not verify 00:03:00. M3 entry is blocked; select 3 minutes manually.', '#b45309', 5500);
+          } catch (_) {}
+          resolve(!!ok);
+        };
+        const tryOpen = function () {
+          if (TF !== 3) { finish(false); return; }
+          attempts++;
+          const opened = m3ClickExactText(/^00:\d{2}:\d{2}$/, true);
+          if (!opened) {
+            if (attempts < 4) { setTimeout(tryOpen, 350); return; }
             finish(false); return;
           }
           setTimeout(function () {
-            let verified = false;
-            try {
-              const all = document.querySelectorAll('button,[role="button"],div,span,p');
-              for (let i = 0; i < all.length && i < 8000; i++) {
-                const el = all[i];
-                if (!m3SafeVisible(el) || m3IsTradeAction(el)) continue;
-                if (String(el.textContent || '').replace(/\s+/g, ' ').trim() === '00:03:00') {
-                  verified = true; break;
+            const selected = m3ClickExactText(/^(M3|00:03:00)$/i, false);
+            if (!selected) {
+              if (attempts < 4) { setTimeout(tryOpen, 450); return; }
+              finish(false); return;
+            }
+            setTimeout(function () {
+              let verified = false;
+              try {
+                const all = document.querySelectorAll('button,[role="button"],div,span,p');
+                for (let i = 0; i < all.length && i < 8000; i++) {
+                  const el = all[i];
+                  if (!m3SafeVisible(el) || m3IsTradeAction(el)) continue;
+                  if (String(el.textContent || '').replace(/\s+/g, ' ').trim() === '00:03:00') { verified = true; break; }
                 }
-              }
-            } catch (_) {}
-            finish(verified);
-          }, 300);
-        }, 180);
-      };
-      tryOpen();
-      return true;
+              } catch (_) {}
+              finish(verified);
+            }, 300);
+          }, 180);
+        };
+        tryOpen();
+      });
+      return m3DurationPromise;
     }
 
     function m1DashboardIsChop() {
