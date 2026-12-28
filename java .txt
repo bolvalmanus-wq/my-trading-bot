@@ -4430,6 +4430,8 @@ function __CSPV13VirtualEngine(options) {
     }
     let paTickBucket = 0, paTickPath = [], paClosedFlows = Object.create(null);
     let paLastEntryCandle = 0, paLiveStats = { ready:false, buyerPct:null, sellerPct:null, upTicks:0, downTicks:0 };
+    // M1-only impulse-entry spacing; M3 state and execution remain separate.
+    let m1PureLastEntryCandle = 0, m1PureLastEntryDir = '';
     // PA safety guards: skip the candle after a 2x-range exhaustion candle;
     // after settlement, require two fresh candle buckets before another same-side entry.
     let paExhaustionNotedCandle = 0, paLastExitDir = '', paLastExitSym = '', paLastExitTf = 0, paSameDirBlockedUntil = 0;
@@ -4488,6 +4490,93 @@ function __CSPV13VirtualEngine(options) {
       return {ready:true,buyerPct:buyer,sellerPct:100-buyer,upTicks:measured.upTicks,downTicks:measured.downTicks,tickCount:measured.tickCount};
     }
     function priceActionSecondTick() {
+      if (TF === 1) {
+        if (warmupCompleted < 3) {
+          const step = Math.min(3, warmupCompleted + 1);
+          watch = {ready:false,reason:'Warm-up ' + step + '/3',parts:[],score:0,need:0,dir:'',why:'Warm-up ' + step + '/3'};
+          return;
+        }
+        const now = srvNow();
+        const elapsed = cur ? now - cur.t : Infinity;
+        const left = Math.max(0, 60 - elapsed / 1000);
+        let dir = '', why = 'M1: শক্তিশালী দুই-ক্যান্ডেল ইমপালসের অপেক্ষা';
+        const bars = candles.slice(-7);
+        if (!cur || bars.length < 7) {
+          why = 'M1: ৭টি সম্পূর্ণ ক্যান্ডেল দরকার';
+        } else if (elapsed < 0 || elapsed > 2000) {
+          why = 'M1: এন্ট্রি উইন্ডো ০–২ সেকেন্ড পার হয়েছে';
+        } else if (trades.length || paLastEntryCandle === cur.t) {
+          why = 'M1: এই ক্যান্ডেলে এন্ট্রি নেওয়া হয়েছে/ট্রেড চলছে';
+        } else {
+          const base = bars.slice(0, 5);
+          const avgRange = base.reduce(function (sum, c) {
+            return sum + Math.max(0, Number(c.h) - Number(c.l));
+          }, 0) / 5;
+          const first = bars[5], second = bars[6];
+          const candleColor = function (c) {
+            return Number(c.c) > Number(c.o) ? 'G' : (Number(c.c) < Number(c.o) ? 'R' : 'D');
+          };
+          const alternating = bars.slice(1, 5).every(function (c, i, arr) {
+            return i === 0 || candleColor(c) !== candleColor(arr[i - 1]);
+          });
+          const range1 = Number(first.h) - Number(first.l);
+          const range2 = Number(second.h) - Number(second.l);
+          const body1 = Math.abs(Number(first.c) - Number(first.o));
+          const body2 = Math.abs(Number(second.c) - Number(second.o));
+          const greenPair = candleColor(first) === 'G' && candleColor(second) === 'G';
+          const redPair = candleColor(first) === 'R' && candleColor(second) === 'R';
+          const upper1 = Number(first.h) - Math.max(Number(first.o), Number(first.c));
+          const upper2 = Number(second.h) - Math.max(Number(second.o), Number(second.c));
+          const lower1 = Math.min(Number(first.o), Number(first.c)) - Number(first.l);
+          const lower2 = Math.min(Number(second.o), Number(second.c)) - Number(second.l);
+          const validRanges = avgRange > 0 && range1 > avgRange && range2 > avgRange;
+          const validBodies = range1 > 0 && range2 > 0 &&
+            body1 >= range1 * 0.65 && body2 >= range2 * 0.65;
+          const validBuyWicks = range1 > 0 && range2 > 0 &&
+            upper1 < range1 * 0.20 && upper2 < range2 * 0.20;
+          const validSellWicks = range1 > 0 && range2 > 0 &&
+            lower1 < range1 * 0.20 && lower2 < range2 * 0.20;
+          if (alternating) {
+            why = 'M1 Blocked: শেষ ক্যান্ডেলগুলোতে রঙ পাল্টাচ্ছে';
+          } else if (!validRanges) {
+            why = 'M1 Blocked: ইমপালস ক্যান্ডেল avgRange-এর চেয়ে বড় নয়';
+          } else if (!validBodies) {
+            why = 'M1 Blocked: দুই ক্যান্ডেলের বডি ৬৫% হয়নি';
+          } else if (greenPair && validBuyWicks && Number(second.c) > Number(first.h)) {
+            if (m1PureLastEntryDir === 'BUY' && cur.t < m1PureLastEntryCandle + 2 * PER) {
+              why = 'M1 Blocked: BUY ট্রেন্ডে ২ ক্যান্ডেল বিরতি প্রয়োজন';
+            } else {
+              dir = 'BUY';
+              why = 'M1 BUY: ২টি শক্তিশালী সবুজ ক্যান্ডেল, ৬৫% বডি, ছোট upper wick ও High break';
+            }
+          } else if (redPair && validSellWicks && Number(second.c) < Number(first.l)) {
+            if (m1PureLastEntryDir === 'SELL' && cur.t < m1PureLastEntryCandle + 2 * PER) {
+              why = 'M1 Blocked: SELL ট্রেন্ডে ২ ক্যান্ডেল বিরতি প্রয়োজন';
+            } else {
+              dir = 'SELL';
+              why = 'M1 SELL: ২টি শক্তিশালী লাল ক্যান্ডেল, ৬৫% বডি, ছোট lower wick ও Low break';
+            }
+          } else {
+            why = 'M1: দুই-ক্যান্ডেল ব্রেকআউট শর্ত পূরণ হয়নি';
+          }
+        }
+        watch = {ready:!!cur,reason:why,parts:[],score:0,need:0,dir:dir,why:why,left:left,stable:0,flips:0,revRate:0,swing15:0,wild:false,aiTrust:0,aiP:0};
+        if (dir && cur && paLastEntryCandle !== cur.t && !trades.length) {
+          const result = startTrade({
+            dir:dir,tier:3,score:0,left:left,regime:'M1_CANDLE_IMPULSE',
+            trend:dir==='BUY'?'U':'D',rsiV:50,squeeze:false,k2:'M1-2C',k1:'M1-2C',
+            x:[],votes:[],candleIntel1m:null,atr:Math.max(0.00000001,range2),
+            gw:{},dext:0,revRate:0,swing15:0,pb:0,smcEntryReason:why,why:why,
+            entryPressure:null,entryAnalysis:{type:'TWO_CANDLE_IMPULSE',avgRange:avgRange,first:first,second:second}
+          });
+          if (result !== false) {
+            paLastEntryCandle = cur.t;
+            m1PureLastEntryCandle = cur.t;
+            m1PureLastEntryDir = dir;
+          }
+        }
+        return;
+      }
       if (warmupCompleted < 3) {
         const step = Math.min(3, warmupCompleted + 1);
         watch = {ready:false,reason:'Warm-up ' + step + '/3',parts:[],score:0,need:0,dir:'',why:'Warm-up ' + step + '/3'};
