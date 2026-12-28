@@ -4500,6 +4500,7 @@ function __CSPV13VirtualEngine(options) {
         const elapsed = cur ? now - cur.t : Infinity;
         const left = Math.max(0, 60 - elapsed / 1000);
         let dir = '', why = 'M1: শক্তিশালী দুই-ক্যান্ডেল ইমপালসের অপেক্ষা';
+        let avgRange = 0, first = null, second = null, range2 = 0;
         const bars = candles.slice(-7);
         if (!cur || bars.length < 7) {
           why = 'M1: ৭টি সম্পূর্ণ ক্যান্ডেল দরকার';
@@ -4509,10 +4510,10 @@ function __CSPV13VirtualEngine(options) {
           why = 'M1: এই ক্যান্ডেলে এন্ট্রি নেওয়া হয়েছে/ট্রেড চলছে';
         } else {
           const base = bars.slice(0, 5);
-          const avgRange = base.reduce(function (sum, c) {
+          avgRange = base.reduce(function (sum, c) {
             return sum + Math.max(0, Number(c.h) - Number(c.l));
           }, 0) / 5;
-          const first = bars[5], second = bars[6];
+          first = bars[5]; second = bars[6];
           const candleColor = function (c) {
             return Number(c.c) > Number(c.o) ? 'G' : (Number(c.c) < Number(c.o) ? 'R' : 'D');
           };
@@ -4520,7 +4521,7 @@ function __CSPV13VirtualEngine(options) {
             return i === 0 || candleColor(c) !== candleColor(arr[i - 1]);
           });
           const range1 = Number(first.h) - Number(first.l);
-          const range2 = Number(second.h) - Number(second.l);
+          range2 = Number(second.h) - Number(second.l);
           const body1 = Math.abs(Number(first.c) - Number(first.o));
           const body2 = Math.abs(Number(second.c) - Number(second.o));
           const greenPair = candleColor(first) === 'G' && candleColor(second) === 'G';
