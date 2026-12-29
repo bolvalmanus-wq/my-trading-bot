@@ -165,6 +165,7 @@
       STATE_KEY: 'sig1m15_state',
       AWAKE_KEY: 'sig1m15_awake',
       ALIVE_KEY: 'sig1m15_alive',
+      AUTO_REFRESH_COUNT_KEY: 'sig1m15_auto_refresh_entry_count',
       VOICE_KEY: 'sig1m15_voice',
       PITCH_KEY: 'sig1m15_pitch',
       OV_KEY: 'sig1m15_ov',
@@ -501,6 +502,8 @@
     let soundOn = flag(CFG.SOUND_KEY, true);
     let wakeOn = flag(CFG.AWAKE_KEY, CFG.KEEP_AWAKE);
     let aliveOn = flag(CFG.ALIVE_KEY, CFG.KEEP_ALIVE);
+    let autoRefreshEntryCount = Math.max(0, Math.floor(Number(sGet(CFG.AUTO_REFRESH_COUNT_KEY)) || 0));
+    let autoRefreshPending = false;
     let voiceName = sGet(CFG.VOICE_KEY);
     if (typeof voiceName !== 'string') voiceName = '';
     let pitchVal = sGet(CFG.PITCH_KEY);
@@ -4901,6 +4904,28 @@ function __CSPV13VirtualEngine(options) {
       trades = trades.filter(function (x) { return !x.done; });
     }
 
+    // After every two accepted M1/M3 entries, persist all active state and safely reload once.
+    function maybeAutoRefreshAfterEntry() {
+      if (TF !== 1 && TF !== 3) return;
+      if (autoRefreshPending) return;
+      autoRefreshEntryCount += 1;
+      sSet(CFG.AUTO_REFRESH_COUNT_KEY, autoRefreshEntryCount);
+      if (autoRefreshEntryCount < 2) return;
+      autoRefreshPending = true;
+      try { saveState(); } catch (_) {}
+      try { saveStats(); } catch (_) {}
+      try { saveLogs(); } catch (_) {}
+      try { saveModel(); } catch (_) {}
+      try { saveFeedGapState(); } catch (_) {}
+      // Reset before reload so the restored page starts a fresh two-entry cycle.
+      autoRefreshEntryCount = 0;
+      sSet(CFG.AUTO_REFRESH_COUNT_KEY, 0);
+      try { topNote('২টি এন্ট্রি সম্পন্ন — সংরক্ষণ করে রিফ্রেশ হচ্ছে', '#2563eb', 2500); } catch (_) {}
+      safeTimeout(function () {
+        try { W.location.reload(); } catch (_) { autoRefreshPending = false; }
+      }, 1500, 'auto-refresh-after-two-entries');
+    }
+
     function startTrade(ev) {
       if (TF === 3) { try { m3EnsurePocketDuration(); } catch (_) {} }
       if (TF === 1 || TF === 3) {
@@ -4974,6 +4999,7 @@ trades.push({
       // sends the exact tick-follow direction; reverse mode is never applied.
       if (TF === 1 || TF === 3) { try { acTryAutoClick(log.tradeId || String(log.ts), ev.dir); } catch (clickErr) { acSetStatus('M1/M3 order click failed: ' + String(clickErr && clickErr.message || clickErr), '#ef4444'); } }
       saveState();
+      maybeAutoRefreshAfterEntry();
     }
 
     // Best-effort Pocket Option duration selector: exact visible text only.
@@ -5386,7 +5412,10 @@ trades.push({
         navigator.wakeLock.request('screen').then(function (l) {
           wl = l;
           wlNote = 'screen stays on';
-          l.addEventListener('release', function () { wl = null; });
+          l.addEventListener('release', function () {
+            wl = null;
+            if (wakeOn && realVis() === 'visible') safeTimeout(reqWake, 1000, 'wake-lock-reacquire');
+          });
         }).catch(function (e) {
           wl = null;
           wlNote = 'blocked (' + ((e && e.name) ? e.name : 'error') + ')';
@@ -7260,6 +7289,8 @@ trades.push({
     // start
     restoreState();
     review();
+    // Request the screen wake lock on startup; browsers may require a user gesture first.
+    keepAliveAll();
 
     // our own visibility tracker is registered first, then the page is kept from noticing that it was hidden
     W.addEventListener('visibilitychange', function () {
@@ -7308,4 +7339,19 @@ trades.push({
       };
     }
   }
+})();// ==UserScript==
+// @name         New Userscript
+// @namespace    http://tampermonkey.net/
+// @version      2026-12-28
+// @description  try to take over the world!
+// @author       You
+// @match        https://*/*
+// @icon         data:image/gif;base64,R0lGODlhAQABAAAAACH5BAEKAAEALAAAAAABAAEAAAICTAEAOw==
+// @grant        none
+// ==/UserScript==
+
+(function() {
+    'use strict';
+
+    // Your code here...
 })();
